@@ -3,10 +3,16 @@ import SwiftUI
 
 // MARK: - Scan to pack
 //
-// From Packing, one scan of a job label goes straight to that job's open
-// courier consignment and its boxes. With none open, the raise sheet comes up
-// already filled in, and raising it carries on into packing. It replaces
-// "search the job, open it, find the button, raise, pack" at the bench.
+// From Packing, one scan of a job label goes straight to packing it, in the
+// same order the job page offers it:
+//
+//   1. a manual consignment already open: its boxes
+//   2. a job that can be packed panel by panel (its ERP export has panel
+//      labels; BJS and the like, not APC): its own packing, started or
+//      carried on, and its boxes. No manifest needed first: the office ticks
+//      the job onto one later and the boxes move with it.
+//   3. otherwise the raise sheet, already filled in, and raising it carries
+//      on into packing.
 //
 // Everything here reuses the job page's own pieces: the label parser, the
 // job index lookup, JobConsignmentViewModel and its raise sheet.
@@ -115,11 +121,22 @@ private struct PackJobContent: View {
     @EnvironmentObject private var viewModel: JobConsignmentViewModel
     @State private var showingRaise = false
     @State private var offeredRaise = false
+    /// The job's own packing, once started: this screen becomes its boxes.
+    @State private var panelPacking: PanelPacking?
+    @State private var triedPanels = false
 
     var body: some View {
         if let open = viewModel.openConsignment {
             ManualManifestScreen(manifest: open.manualManifest(jobId: viewModel.jobId), backLabel: "Packing")
                 .id(open.id)
+        } else if let target = panelPacking {
+            BoxListView(
+                consignment: target.consignment,
+                manifestId: target.manifestId,
+                manifestName: target.manifestName,
+                back: "Packing"
+            )
+            .id(target.id)
         } else {
             PushedScreen(back: "Packing") {
                 VStack(alignment: .leading, spacing: PaperSpace.s) {
@@ -129,13 +146,31 @@ private struct PackJobContent: View {
                         .foregroundStyle(PaperColor.ink)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if viewModel.info == nil {
-                        if let error = viewModel.errorMessage {
+                    if viewModel.info == nil, let error = viewModel.errorMessage {
+                        Notice(text: error, tone: .held).section(top: PaperSpace.xxl)
+                    } else if !viewModel.hasLoaded {
+                        LoadingLine("Checking how this job is packed").section(top: PaperSpace.xxl)
+                    } else if viewModel.isStartingPacking {
+                        LoadingLine("Opening its packing").section(top: PaperSpace.xxl)
+                    } else if viewModel.canPackPanels {
+                        // Starting the panel packing failed: say why, and
+                        // leave both ways on from here to the person.
+                        if let error = viewModel.packingError {
                             Notice(text: error, tone: .held).section(top: PaperSpace.xxl)
-                        } else {
-                            LoadingLine("Checking for an open consignment").section(top: PaperSpace.xxl)
                         }
-                    } else {
+                        Button {
+                            startPanelPacking()
+                        } label: {
+                            Label { Text("Start packing") } icon: {
+                                PaperIcon(.box, size: 18, color: PaperColor.onAccent)
+                            }
+                        }
+                        .buttonStyle(.paperPill(.accent, .floor, fullWidth: true))
+                        .padding(.top, PaperSpace.l)
+                        Button("Raise a manual consignment instead") { showingRaise = true }
+                            .buttonStyle(.paperText(PaperColor.secondary, .footnote, weight: .semibold))
+                            .padding(.top, PaperSpace.xs)
+                    } else if viewModel.info != nil {
                         Text("No courier consignment is open for this job.")
                             .paperType(.subhead)
                             .foregroundStyle(PaperColor.secondary)
@@ -158,13 +193,26 @@ private struct PackJobContent: View {
                     .environmentObject(viewModel)
                     .paperSheet(detents: [.medium, .large])
             }
-            // The reason for scanning was to pack it: offer the raise sheet
-            // once, as soon as it's known there's nothing open.
-            .onChange(of: viewModel.info != nil) { _, loaded in
-                guard loaded, !offeredRaise, viewModel.openConsignment == nil else { return }
-                offeredRaise = true
-                showingRaise = true
+            // The reason for scanning was to pack it: once both reads are in
+            // and nothing's open, go straight into its panel packing, or
+            // offer the raise sheet once when it can't be packed that way.
+            .onChange(of: viewModel.hasLoaded, initial: true) { _, loaded in
+                guard loaded, viewModel.openConsignment == nil else { return }
+                if viewModel.canPackPanels {
+                    guard !triedPanels else { return }
+                    triedPanels = true
+                    startPanelPacking()
+                } else if !offeredRaise, viewModel.info != nil {
+                    offeredRaise = true
+                    showingRaise = true
+                }
             }
+        }
+    }
+
+    private func startPanelPacking() {
+        Task {
+            if let target = await viewModel.startPacking() { panelPacking = target }
         }
     }
 }

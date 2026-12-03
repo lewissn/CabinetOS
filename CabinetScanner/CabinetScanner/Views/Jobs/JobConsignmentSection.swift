@@ -20,6 +20,9 @@ final class JobConsignmentViewModel: ObservableObject {
 
     @Published private(set) var info: CourierConsignmentInfo?
     @Published private(set) var isLoading = false
+    /// The first read has finished, consignments and panel packing both:
+    /// what to offer can be decided now, not on half the answer.
+    @Published private(set) var hasLoaded = false
     @Published private(set) var isWorking = false
     @Published var errorMessage: String?
 
@@ -86,6 +89,7 @@ final class JobConsignmentViewModel: ObservableObject {
         }
         packing = await packingRead
         isLoading = false
+        hasLoaded = true
     }
 
     /// Start or carry on packing the job against its panel labels. Asked
