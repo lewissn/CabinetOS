@@ -21,12 +21,13 @@ struct BoxListView: View {
     @AppStorage("labels.printOnClose") private var printOnClose = true
     private let back: String
 
-    init(consignment: Consignment, manifestId: String, manifestName: String, back: String = "Consignments") {
+    init(consignment: Consignment, manifestId: String, manifestName: String, courier: String? = nil, back: String = "Consignments") {
         self.back = back
         _viewModel = StateObject(wrappedValue: BoxListViewModel(
             consignment: consignment,
             manifestId: manifestId,
-            manifestName: manifestName
+            manifestName: manifestName,
+            courier: courier
         ))
     }
 
@@ -118,7 +119,8 @@ struct BoxListView: View {
                 manifestId: viewModel.manifestId,
                 consignmentId: viewModel.consignment.id,
                 customerName: viewModel.consignment.customerName,
-                manifestName: viewModel.manifestName
+                manifestName: viewModel.manifestName,
+                courier: viewModel.courier
             )
         }
         .alert(
@@ -257,8 +259,10 @@ struct BoxListView: View {
 // MARK: - Labels
 
 extension BoxListView {
-    /// "BJS" from "BJS 24 Oct", the way the box screen reads it.
+    /// The job's courier when known, else "BJS" from "BJS 24 Oct", the way
+    /// the box screen reads it.
     private var courier: String {
+        if let known = viewModel.courier, !known.isEmpty { return known }
         let name = viewModel.manifestName
         guard let firstDigit = name.firstIndex(where: \.isNumber) else { return name }
         return String(name[..<firstDigit]).trimmingCharacters(in: .whitespaces)

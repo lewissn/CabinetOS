@@ -28,7 +28,11 @@ final class BoxDetailViewModel: ObservableObject {
     /// `projectName` for cache pre-warming.
     var projectName: String { customerName }
 
+    /// The job's courier, when packed from the job: see `PanelPacking`.
+    let courier: String?
+
     var shippingMethod: String {
+        if let courier, !courier.isEmpty { return courier }
         let name = manifestName
         guard let firstDigit = name.firstIndex(where: { $0.isNumber }) else { return name }
         return String(name[name.startIndex..<firstDigit]).trimmingCharacters(in: .whitespaces)
@@ -40,6 +44,7 @@ final class BoxDetailViewModel: ObservableObject {
         consignmentId: String,
         customerName: String,
         manifestName: String,
+        courier: String? = nil,
         api: APIServiceProtocol = ServiceContainer.shared.api,
         cache: ScanCacheService = ScanCacheService.shared
     ) {
@@ -48,6 +53,7 @@ final class BoxDetailViewModel: ObservableObject {
         self.consignmentId = consignmentId
         self.customerName = customerName
         self.manifestName = manifestName
+        self.courier = courier
         self.api = api
         self.cache = cache
 

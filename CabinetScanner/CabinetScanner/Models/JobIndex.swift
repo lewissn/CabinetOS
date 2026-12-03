@@ -653,12 +653,13 @@ struct JobPackingStarted: Decodable {
     }
 
     /// Where the box screens open, or nil when the server didn't say.
-    func panelPacking() -> PanelPacking? {
+    func panelPacking(courier: String?) -> PanelPacking? {
         guard ok, let consignment = boxConsignment() else { return nil }
         return PanelPacking(
             consignment: consignment,
             manifestId: consignment.manifestId,
-            manifestName: manifestCode ?? ""
+            manifestName: manifestCode ?? "",
+            courier: courier
         )
     }
 }

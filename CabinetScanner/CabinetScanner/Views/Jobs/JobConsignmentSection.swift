@@ -58,6 +58,20 @@ final class JobConsignmentViewModel: ObservableObject {
         return couriers.first { method.localizedCaseInsensitiveContains($0) } ?? ""
     }
 
+    /// The carrier a ShopVOX shipping method means, named as the Ops server
+    /// names it (`carrierOf` in cabinet-lab2): "APC", "BJS", "Collection"…
+    static func carrier(of method: String?) -> String? {
+        let m = (method ?? "").trimmingCharacters(in: .whitespaces)
+        if m.isEmpty { return nil }
+        func word(_ w: String) -> Bool { m.range(of: "\\b\(w)\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+        if word("apc") { return "APC" }
+        if word("bjs") { return "BJS" }
+        if m.localizedCaseInsensitiveContains("collect") { return "Collection" }
+        if m.range(of: "in[\\s-]?house", options: [.regularExpression, .caseInsensitive]) != nil { return "Our van" }
+        if word("elite") { return "Elite" }
+        return m
+    }
+
     init(jobId: String, service: JobIndexService = JobIndexService()) {
         self.jobId = jobId
         self.service = service
@@ -103,7 +117,7 @@ final class JobConsignmentViewModel: ObservableObject {
 
         do {
             let started = try await service.startPacking(jobId: jobId)
-            guard let target = started.panelPacking() else {
+            guard let target = started.panelPacking(courier: Self.carrier(of: info?.suggestedCourier)) else {
                 packingError = started.error ?? "Couldn't start packing. Try again in a moment."
                 HapticService.error()
                 return nil
@@ -201,6 +215,10 @@ struct PanelPacking: Hashable, Identifiable {
     let consignment: Consignment
     let manifestId: String
     let manifestName: String
+    /// "BJS", "APC": the job's own courier, for the box labels. A packing
+    /// manifest is named after the job ("PACKING SO 1234"), so the courier
+    /// can't be read from its name the way a courier manifest's can.
+    var courier: String?
 
     var id: String { consignment.id }
 }
@@ -253,6 +271,7 @@ struct CourierQuickAction: View {
                 consignment: target.consignment,
                 manifestId: target.manifestId,
                 manifestName: target.manifestName,
+                courier: target.courier,
                 back: "Job"
             )
         }

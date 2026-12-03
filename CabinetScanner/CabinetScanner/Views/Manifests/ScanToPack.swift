@@ -134,6 +134,7 @@ private struct PackJobContent: View {
                 consignment: target.consignment,
                 manifestId: target.manifestId,
                 manifestName: target.manifestName,
+                courier: target.courier,
                 back: "Packing"
             )
             .id(target.id)

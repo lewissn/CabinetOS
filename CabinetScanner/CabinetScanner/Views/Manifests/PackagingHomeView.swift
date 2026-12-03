@@ -85,6 +85,7 @@ struct PackagingHomeView: View {
                 consignment: target.consignment,
                 manifestId: target.manifestId,
                 manifestName: target.manifestName,
+                courier: target.courier,
                 back: "Packing"
             )
         }
@@ -230,7 +231,7 @@ final class JobPackingListViewModel: ObservableObject {
 
         do {
             let started = try await service.startPacking(jobId: job.jobId)
-            if let target = started.panelPacking() { return target }
+            if let target = started.panelPacking(courier: job.courier) { return target }
             errorMessage = started.error ?? "Couldn't open \(job.label). Try again in a moment."
         } catch {
             errorMessage = (error as? JobIndexError)?.errorDescription ?? error.localizedDescription
