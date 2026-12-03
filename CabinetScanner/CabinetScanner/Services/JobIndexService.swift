@@ -436,6 +436,20 @@ final class JobIndexService {
         return try await post(url, body: EmptyBody())
     }
 
+    /// Jobs being packed from their own page and not on a courier manifest
+    /// yet, for the Packing tab. Open one with `startPacking(jobId:)`.
+    func jobsBeingPacked() async throws -> [ManifestJobRow] {
+        if Configuration.isMock {
+            return [ManifestJobRow(jobId: "job-001", label: "Lewis Nichols – SO 29248", courier: "BJS",
+                                   state: "packing", packing: .init(packed: 6, expected: 24))]
+        }
+        let response: ManifestJobsResponse = try await get(
+            URL(string: apiRoot + "/despatch/manifest-jobs"),
+            missingMeans: .missingRoute("packing a job from its page")
+        )
+        return (response.jobs ?? []).filter { $0.state == "packing" }
+    }
+
     /// The job's panels and those already packed, for checking scans in a
     /// manual consignment's box. See `JobPanelList`.
     func jobPanels(jobId: String) async throws -> JobPanelList {

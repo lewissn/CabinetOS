@@ -8,8 +8,14 @@ struct BoxListView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var boxToDelete: Box?
-    /// A box just started from the "next box" prompt, opened straight away.
-    @State private var startedBox: Box?
+    /// The box being looked at: tapped in the list, or just started from the
+    /// "next box" prompt and opened straight away.
+    ///
+    /// Held here rather than pushed onto the stack's path by a value link:
+    /// from a job's page this screen is itself opened off the path, and a
+    /// value pushed above it made the stack drop this screen, so the tap
+    /// bounced back and Back skipped past the job.
+    @State private var openedBox: Box?
     @State private var isStartingBox = false
     @EnvironmentObject private var toaster: Toaster
     @AppStorage("labels.printOnClose") private var printOnClose = true
@@ -50,7 +56,7 @@ struct BoxListView: View {
                     if !viewModel.openBoxes.isEmpty {
                         PaperSectionHeader("Open boxes").paperListRow(top: PaperSpace.section)
                         ForEach(viewModel.openBoxes) { box in
-                            ListLinkRow(value: box) { BoxRow(box: box) }
+                            ListButtonRow { openedBox = box } content: { BoxRow(box: box) }
                                 .paperListRow()
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
@@ -65,7 +71,7 @@ struct BoxListView: View {
                     if !viewModel.closedBoxes.isEmpty {
                         PaperSectionHeader("Closed boxes").paperListRow(top: PaperSpace.section)
                         ForEach(viewModel.closedBoxes) { box in
-                            ListLinkRow(value: box) { BoxRow(box: box) }
+                            ListButtonRow { openedBox = box } content: { BoxRow(box: box) }
                                 .paperListRow()
                         }
                     }
@@ -106,16 +112,7 @@ struct BoxListView: View {
                 await viewModel.loadBoxes()
             }
         }
-        .navigationDestination(item: $startedBox) { box in
-            BoxDetailView(
-                box: box,
-                manifestId: viewModel.manifestId,
-                consignmentId: viewModel.consignment.id,
-                customerName: viewModel.consignment.customerName,
-                manifestName: viewModel.manifestName
-            )
-        }
-        .navigationDestination(for: Box.self) { box in
+        .navigationDestination(item: $openedBox) { box in
             BoxDetailView(
                 box: box,
                 manifestId: viewModel.manifestId,
@@ -226,7 +223,7 @@ struct BoxListView: View {
             let before = Set(viewModel.boxes.map(\.id))
             await viewModel.createBox(type: .panel, wrappedBy: appState.operatorName, deviceId: appState.deviceId)
             isStartingBox = false
-            startedBox = viewModel.boxes.first { !before.contains($0.id) }
+            openedBox = viewModel.boxes.first { !before.contains($0.id) }
         }
     }
 

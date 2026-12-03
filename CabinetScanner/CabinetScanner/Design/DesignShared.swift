@@ -346,17 +346,21 @@ extension View {
 // no backgrounds, no system separators (rows draw their own hairline), the
 // 28 pt margins and a readable column on iPad.
 
-/// A NavigationLink inside a List without the system's disclosure chevron
-/// (the row draws its own).
-struct ListLinkRow<Value: Hashable, Content: View>: View {
-    let value: Value
+/// A whole-row button inside a List, without the system's disclosure chevron
+/// (the row draws its own), for a screen that opens its rows through its own
+/// `navigationDestination(item:)`. Not a value `NavigationLink`: that pushes
+/// onto the stack's path, which goes wrong when the screen itself was opened
+/// off the path (by a destination on another screen, as the box list is from
+/// a job's page) — the stack drops the screen and the tap bounces back.
+struct ListButtonRow<Content: View>: View {
+    let action: () -> Void
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        ZStack {
-            NavigationLink(value: value) { EmptyView() }.opacity(0)
-            content()
+        Button(action: action) {
+            content().contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 

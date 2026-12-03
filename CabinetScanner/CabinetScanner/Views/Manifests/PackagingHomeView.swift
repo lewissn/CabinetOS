@@ -12,6 +12,9 @@ struct PackagingHomeView: View {
     @StateObject private var apcVM = APCDeadlineViewModel()
     @StateObject private var bjs = ManifestListViewModel()
     @StateObject private var courier = ManualManifestListViewModel()
+    @StateObject private var jobPacking = JobPackingListViewModel()
+    /// A job's own packing, opened from "Packing from the job".
+    @State private var jobPackingTarget: PanelPacking?
     @EnvironmentObject var appState: AppState
     @State private var resumeTarget: ResumeTarget?
     @State private var scanningLabel = false
@@ -42,6 +45,13 @@ struct PackagingHomeView: View {
                         .section(top: PaperSpace.xxl)
                 }
 
+                // Started from a job's page, so on no manifest below until
+                // the office ticks the job onto one.
+                if !jobPacking.jobs.isEmpty {
+                    JobPackingList(viewModel: jobPacking) { jobPackingTarget = $0 }
+                        .section(top: PaperSpace.xxl)
+                }
+
                 PaperSegmented([(PackagingSection.bjs, "BJS manifests"), (.courier, "Courier")],
                                selection: $mode, accessibilityLabel: "Manifest type")
                     .section(top: PaperSpace.xxl)
@@ -69,6 +79,17 @@ struct PackagingHomeView: View {
         }
         .navigationDestination(item: $packTarget) { target in
             PackJobScreen(target: target)
+        }
+        .navigationDestination(item: $jobPackingTarget) { target in
+            BoxListView(
+                consignment: target.consignment,
+                manifestId: target.manifestId,
+                manifestName: target.manifestName,
+                back: "Packing"
+            )
+        }
+        .onChange(of: jobPackingTarget) { _, now in
+            if now == nil { Task { await jobPacking.load() } }
         }
         #if DEBUG
         // Debug builds: launch with `-debugPackSO 9744` to open scan to pack
@@ -137,7 +158,8 @@ struct PackagingHomeView: View {
         async let a: () = apcVM.refresh()
         async let b: () = bjs.loadManifests()
         async let c: () = courier.loadManifests()
-        _ = await (a, b, c)
+        async let d: () = jobPacking.load()
+        _ = await (a, b, c, d)
     }
 
     private var stationLine: some View {
@@ -174,6 +196,108 @@ struct PackagingHomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Resume packing, \(activity.customerName), box \(activity.boxNumber)")
+    }
+}
+
+// MARK: - Packing from the job
+//
+// A job packed from its own page has a packing manifest of its own, which the
+// server leaves out of the manifest lists (they're courier manifests). Listed
+// here so the bench can carry on from Packing, not only from the job.
+
+@MainActor
+final class JobPackingListViewModel: ObservableObject {
+    @Published private(set) var jobs: [ManifestJobRow] = []
+    /// The job being opened: starting packing is a round trip.
+    @Published private(set) var opening: String?
+    @Published var errorMessage: String?
+
+    private let service = JobIndexService()
+
+    /// A failed read keeps the last list and says nothing: the manifests
+    /// below still work, and the job's page still opens its packing.
+    func load() async {
+        if let read = try? await service.jobsBeingPacked() { jobs = read }
+    }
+
+    /// The same call as the job page's "Carry on packing", which returns the
+    /// packing, or the courier manifest the job has moved to since.
+    func open(_ job: ManifestJobRow) async -> PanelPacking? {
+        guard opening == nil else { return nil }
+        opening = job.jobId
+        errorMessage = nil
+        defer { opening = nil }
+
+        do {
+            let started = try await service.startPacking(jobId: job.jobId)
+            if let target = started.panelPacking() { return target }
+            errorMessage = started.error ?? "Couldn't open \(job.label). Try again in a moment."
+        } catch {
+            errorMessage = (error as? JobIndexError)?.errorDescription ?? error.localizedDescription
+        }
+        HapticService.error()
+        return nil
+    }
+}
+
+private struct JobPackingList: View {
+    @ObservedObject var viewModel: JobPackingListViewModel
+    let onOpen: (PanelPacking) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PaperSectionHeader("Packing from the job") {
+                Text("\(viewModel.jobs.count)").paperType(.footnote, numeric: true)
+                    .foregroundStyle(PaperColor.tertiary)
+            }
+
+            if let error = viewModel.errorMessage {
+                Notice(text: error, tone: .held).padding(.bottom, PaperSpace.s)
+            }
+
+            ForEach(viewModel.jobs) { job in
+                Button {
+                    Task {
+                        if let target = await viewModel.open(job) { onOpen(target) }
+                    }
+                } label: {
+                    row(job)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.opening != nil)
+            }
+        }
+    }
+
+    private func row(_ job: ManifestJobRow) -> some View {
+        RowContainer(verticalPadding: PaperSpace.l) {
+            HStack(alignment: .center, spacing: PaperSpace.m) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(job.label).paperType(.body).foregroundStyle(PaperColor.ink).lineLimit(2)
+                    Text(detail(job))
+                        .paperType(.footnote, numeric: true)
+                        .foregroundStyle(PaperColor.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: PaperSpace.m)
+                if viewModel.opening == job.jobId {
+                    ProgressView()
+                } else {
+                    PaperIcon(.chevronRight, size: 14, color: PaperColor.faint)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func detail(_ job: ManifestJobRow) -> String {
+        var parts: [String] = []
+        if let p = job.packing {
+            parts.append("\(PaperFormat.int(p.packed)) of \(PaperFormat.int(p.expected)) panels packed")
+        }
+        if let courier = job.courier, !courier.isEmpty { parts.append(courier) }
+        return parts.isEmpty ? "Packing" : parts.joined(separator: " · ")
     }
 }
 

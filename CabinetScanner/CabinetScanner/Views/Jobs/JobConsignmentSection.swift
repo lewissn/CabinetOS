@@ -99,16 +99,12 @@ final class JobConsignmentViewModel: ObservableObject {
 
         do {
             let started = try await service.startPacking(jobId: jobId)
-            guard started.ok, let consignment = started.boxConsignment() else {
+            guard let target = started.panelPacking() else {
                 packingError = started.error ?? "Couldn't start packing. Try again in a moment."
                 HapticService.error()
                 return nil
             }
-            return PanelPacking(
-                consignment: consignment,
-                manifestId: consignment.manifestId,
-                manifestName: started.manifestCode ?? ""
-            )
+            return target
         } catch {
             packingError = (error as? JobIndexError)?.errorDescription ?? error.localizedDescription
             HapticService.error()

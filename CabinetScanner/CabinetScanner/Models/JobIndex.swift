@@ -651,6 +651,42 @@ struct JobPackingStarted: Decodable {
             status: c.status == "completed" ? .complete : .open
         )
     }
+
+    /// Where the box screens open, or nil when the server didn't say.
+    func panelPacking() -> PanelPacking? {
+        guard ok, let consignment = boxConsignment() else { return nil }
+        return PanelPacking(
+            consignment: consignment,
+            manifestId: consignment.manifestId,
+            manifestName: manifestCode ?? ""
+        )
+    }
+}
+
+/// `GET /api/despatch/manifest-jobs`: every job with a labelled ERP export,
+/// and where its packing is. The Packing tab lists the ones being packed from
+/// the job itself: the server keeps their packing manifests out of the
+/// manifest lists, so without this they're only found from the job's page.
+struct ManifestJobsResponse: Decodable {
+    let ok: Bool
+    let jobs: [ManifestJobRow]?
+}
+
+struct ManifestJobRow: Decodable, Hashable, Identifiable {
+    let jobId: String
+    /// "Customer – SO 1234"
+    let label: String
+    let courier: String?
+    /// "ready", "packing" or "on-manifest".
+    let state: String
+    let packing: PackingCount?
+
+    struct PackingCount: Decodable, Hashable {
+        let packed: Int
+        let expected: Int
+    }
+
+    var id: String { jobId }
 }
 
 /// One step of a job on the board: just enough to draw its step bar. The
