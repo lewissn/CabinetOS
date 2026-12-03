@@ -26,13 +26,14 @@ struct BoxDetailView: View {
     @AppStorage("labels.printOnClose") private var printOnClose = true
     @State private var cabinets: [ScanCacheService.CabinetSummary] = []
 
-    init(box: Box, manifestId: String, consignmentId: String, customerName: String, manifestName: String) {
+    init(box: Box, manifestId: String, consignmentId: String, customerName: String, manifestName: String, courier: String? = nil) {
         _viewModel = StateObject(wrappedValue: BoxDetailViewModel(
             box: box,
             manifestId: manifestId,
             consignmentId: consignmentId,
             customerName: customerName,
-            manifestName: manifestName
+            manifestName: manifestName,
+            courier: courier
         ))
     }
 

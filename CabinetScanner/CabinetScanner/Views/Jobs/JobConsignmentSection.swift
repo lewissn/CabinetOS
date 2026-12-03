@@ -20,6 +20,9 @@ final class JobConsignmentViewModel: ObservableObject {
 
     @Published private(set) var info: CourierConsignmentInfo?
     @Published private(set) var isLoading = false
+    /// The first read has finished, consignments and panel packing both:
+    /// what to offer can be decided now, not on half the answer.
+    @Published private(set) var hasLoaded = false
     @Published private(set) var isWorking = false
     @Published var errorMessage: String?
 
@@ -30,11 +33,44 @@ final class JobConsignmentViewModel: ObservableObject {
     @Published var name: String = ""
     @Published var courier: String = ""
 
+    /// Whether the job can be packed panel by panel from its own ERP export.
+    /// Nil until read, and left nil when the read fails: the manual
+    /// consignment still works without it.
+    @Published private(set) var packing: JobPackingStatus?
+    @Published private(set) var isStartingPacking = false
+    @Published var packingError: String?
+
     let jobId: String
     private let service: JobIndexService
 
     /// What the bench actually uses, by volume: APC on 504 of 554.
     let couriers = ["APC", "Collection", "Other"]
+
+    /// The courier last filled in from ShopVOX: one still showing it wasn't
+    /// chosen by hand, so it follows ShopVOX.
+    private var lastSuggestedCourier = ""
+
+    /// "APC Next Day" is APC; "Collect From Us" is Collection; anything else
+    /// is left for the person to choose.
+    static func courier(for method: String?, from couriers: [String]) -> String {
+        guard let method, !method.isEmpty else { return "" }
+        if method.localizedCaseInsensitiveContains("collect") { return couriers.contains("Collection") ? "Collection" : "" }
+        return couriers.first { method.localizedCaseInsensitiveContains($0) } ?? ""
+    }
+
+    /// The carrier a ShopVOX shipping method means, named as the Ops server
+    /// names it (`carrierOf` in cabinet-lab2): "APC", "BJS", "Collection"…
+    static func carrier(of method: String?) -> String? {
+        let m = (method ?? "").trimmingCharacters(in: .whitespaces)
+        if m.isEmpty { return nil }
+        func word(_ w: String) -> Bool { m.range(of: "\\b\(w)\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+        if word("apc") { return "APC" }
+        if word("bjs") { return "BJS" }
+        if m.localizedCaseInsensitiveContains("collect") { return "Collection" }
+        if m.range(of: "in[\\s-]?house", options: [.regularExpression, .caseInsensitive]) != nil { return "Our van" }
+        if word("elite") { return "Elite" }
+        return m
+    }
 
     init(jobId: String, service: JobIndexService = JobIndexService()) {
         self.jobId = jobId
@@ -45,25 +81,58 @@ final class JobConsignmentViewModel: ObservableObject {
     var existing: [CourierConsignment] { info?.existing ?? [] }
     var canCompleteSteps: Bool { info?.canCompleteSteps ?? false }
 
+    var canPackPanels: Bool { packing?.isAvailable == true }
+
     func load() async {
         isLoading = true
+        async let packingRead = try? service.packingStatus(jobId: jobId)
         do {
             let loaded = try await service.consignmentInfo(jobId: jobId)
             info = loaded
             if name.isEmpty { name = loaded.suggestedName }
-            if courier.isEmpty {
-                // Match the ShopVOX shipping method to a courier we use, and
-                // otherwise leave it for the person to choose rather than
-                // guessing at a carrier.
-                courier = couriers.first {
-                    loaded.suggestedCourier?.localizedCaseInsensitiveContains($0) == true
-                } ?? ""
-            }
+            // Match the ShopVOX shipping method to a courier we use, and
+            // otherwise leave it for the person to choose rather than
+            // guessing at a carrier. Follow it when it changes in ShopVOX
+            // (BJS to APC, say) unless the person picked one themselves.
+            let suggested = Self.courier(for: loaded.suggestedCourier, from: couriers)
+            if courier.isEmpty || courier == lastSuggestedCourier { courier = suggested }
+            lastSuggestedCourier = suggested
             errorMessage = nil
         } catch {
             errorMessage = (error as? JobIndexError)?.errorDescription ?? error.localizedDescription
         }
+        packing = await packingRead
         isLoading = false
+        hasLoaded = true
+    }
+
+    /// Start or carry on packing the job against its panel labels. Asked
+    /// afresh every time: once the job is ticked onto a courier manifest, the
+    /// packing manifest it started on is gone.
+    func startPacking() async -> PanelPacking? {
+        guard !isStartingPacking else { return nil }
+        isStartingPacking = true
+        packingError = nil
+        defer { isStartingPacking = false }
+
+        do {
+            let started = try await service.startPacking(jobId: jobId)
+            guard let target = started.panelPacking(courier: Self.carrier(of: info?.suggestedCourier)) else {
+                packingError = started.error ?? "Couldn't start packing. Try again in a moment."
+                HapticService.error()
+                return nil
+            }
+            return target
+        } catch {
+            packingError = (error as? JobIndexError)?.errorDescription ?? error.localizedDescription
+            HapticService.error()
+            return nil
+        }
+    }
+
+    /// Re-read after coming back from the boxes, for the panel count.
+    func refreshPacking() async {
+        if let read = try? await service.packingStatus(jobId: jobId) { packing = read }
     }
 
     func create() async {
@@ -141,6 +210,19 @@ struct JobConsignmentScope<Content: View>: View {
     }
 }
 
+/// Where the box screens open for a job packed panel by panel.
+struct PanelPacking: Hashable, Identifiable {
+    let consignment: Consignment
+    let manifestId: String
+    let manifestName: String
+    /// "BJS", "APC": the job's own courier, for the box labels. A packing
+    /// manifest is named after the job ("PACKING SO 1234"), so the courier
+    /// can't be read from its name the way a courier manifest's can.
+    var courier: String?
+
+    var id: String { consignment.id }
+}
+
 // MARK: - Quick action, near the top
 
 /// "Raise courier consignment", as a button you can't miss, under the step
@@ -149,6 +231,7 @@ struct CourierQuickAction: View {
     @EnvironmentObject private var viewModel: JobConsignmentViewModel
     @State private var showingRaise = false
     @State private var packing: ManualManifest?
+    @State private var panelPacking: PanelPacking?
 
     var body: some View {
         Group {
@@ -165,13 +248,10 @@ struct CourierQuickAction: View {
                         .foregroundStyle(PaperColor.secondary)
                         .lineLimit(1)
                 }
+            } else if let status = viewModel.packing, status.isAvailable {
+                panelPackingAction(status)
             } else if viewModel.info != nil {
-                Button {
-                    showingRaise = true
-                } label: {
-                    Label { Text("Raise courier consignment") } icon: { PaperIcon(.truck, size: 18) }
-                }
-                .buttonStyle(.paperPill(.outline, .large, fullWidth: true))
+                raiseButton
             }
         }
         .sheet(isPresented: $showingRaise) {
@@ -186,6 +266,75 @@ struct CourierQuickAction: View {
         .navigationDestination(item: $packing) { manifest in
             ManualManifestScreen(manifest: manifest, backLabel: "Job")
         }
+        .navigationDestination(item: $panelPacking) { target in
+            BoxListView(
+                consignment: target.consignment,
+                manifestId: target.manifestId,
+                manifestName: target.manifestName,
+                courier: target.courier,
+                back: "Job"
+            )
+        }
+        .onChange(of: panelPacking) { _, now in
+            if now == nil { Task { await viewModel.refreshPacking() } }
+        }
+    }
+
+    private var raiseButton: some View {
+        Button {
+            showingRaise = true
+        } label: {
+            Label { Text("Raise courier consignment") } icon: { PaperIcon(.truck, size: 18) }
+        }
+        .buttonStyle(.paperPill(.outline, .large, fullWidth: true))
+    }
+
+    /// The job's ERP export has panel labels, so it's packed against its own
+    /// parts, on the same box screens as a courier manifest.
+    private func panelPackingAction(_ status: JobPackingStatus) -> some View {
+        let started = (status.packed ?? 0) > 0
+        return VStack(alignment: .leading, spacing: PaperSpace.xs) {
+            Button {
+                Task { panelPacking = await viewModel.startPacking() }
+            } label: {
+                if viewModel.isStartingPacking {
+                    ProgressView().tint(PaperColor.paper)
+                } else {
+                    Label { Text(started ? "Carry on packing" : "Start packing") } icon: {
+                        PaperIcon(.box, size: 18, color: PaperColor.paper)
+                    }
+                }
+            }
+            .buttonStyle(.paperPill(.ink, .large, fullWidth: true))
+            .disabled(viewModel.isStartingPacking)
+
+            Text(packingLine(status))
+                .paperType(.footnote)
+                .foregroundStyle(PaperColor.secondary)
+                .lineLimit(2)
+
+            if let error = viewModel.packingError {
+                Notice(text: error, tone: .held).padding(.top, PaperSpace.xs)
+            }
+
+            // For when the export is wrong, or the job ships some other way.
+            Button("Raise a manual consignment instead") { showingRaise = true }
+                .buttonStyle(.paperText(PaperColor.secondary, .footnote, weight: .semibold))
+                .padding(.top, PaperSpace.xxs)
+        }
+    }
+
+    private func packingLine(_ status: JobPackingStatus) -> String {
+        var parts: [String] = []
+        if let expected = status.expected {
+            parts.append("\(PaperFormat.int(status.packed ?? 0)) of \(PaperFormat.int(expected)) panels packed")
+        } else {
+            parts.append("Panel by panel, from the job's ERP export")
+        }
+        if status.state == "on-manifest", let code = status.manifestCode {
+            parts.append("on \(code)")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

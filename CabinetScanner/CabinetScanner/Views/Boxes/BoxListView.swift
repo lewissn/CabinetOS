@@ -8,17 +8,26 @@ struct BoxListView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var boxToDelete: Box?
-    /// A box just started from the "next box" prompt, opened straight away.
-    @State private var startedBox: Box?
+    /// The box being looked at: tapped in the list, or just started from the
+    /// "next box" prompt and opened straight away.
+    ///
+    /// Held here rather than pushed onto the stack's path by a value link:
+    /// from a job's page this screen is itself opened off the path, and a
+    /// value pushed above it made the stack drop this screen, so the tap
+    /// bounced back and Back skipped past the job.
+    @State private var openedBox: Box?
     @State private var isStartingBox = false
     @EnvironmentObject private var toaster: Toaster
     @AppStorage("labels.printOnClose") private var printOnClose = true
+    private let back: String
 
-    init(consignment: Consignment, manifestId: String, manifestName: String) {
+    init(consignment: Consignment, manifestId: String, manifestName: String, courier: String? = nil, back: String = "Consignments") {
+        self.back = back
         _viewModel = StateObject(wrappedValue: BoxListViewModel(
             consignment: consignment,
             manifestId: manifestId,
-            manifestName: manifestName
+            manifestName: manifestName,
+            courier: courier
         ))
     }
 
@@ -30,7 +39,7 @@ struct BoxListView: View {
     }
 
     var body: some View {
-        PushedScreen(back: "Consignments", scrolls: false) {
+        PushedScreen(back: back, scrolls: false) {
             List {
                 header.paperListRow()
 
@@ -48,7 +57,7 @@ struct BoxListView: View {
                     if !viewModel.openBoxes.isEmpty {
                         PaperSectionHeader("Open boxes").paperListRow(top: PaperSpace.section)
                         ForEach(viewModel.openBoxes) { box in
-                            ListLinkRow(value: box) { BoxRow(box: box) }
+                            ListButtonRow { openedBox = box } content: { BoxRow(box: box) }
                                 .paperListRow()
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
@@ -63,7 +72,7 @@ struct BoxListView: View {
                     if !viewModel.closedBoxes.isEmpty {
                         PaperSectionHeader("Closed boxes").paperListRow(top: PaperSpace.section)
                         ForEach(viewModel.closedBoxes) { box in
-                            ListLinkRow(value: box) { BoxRow(box: box) }
+                            ListButtonRow { openedBox = box } content: { BoxRow(box: box) }
                                 .paperListRow()
                         }
                     }
@@ -104,22 +113,14 @@ struct BoxListView: View {
                 await viewModel.loadBoxes()
             }
         }
-        .navigationDestination(item: $startedBox) { box in
+        .navigationDestination(item: $openedBox) { box in
             BoxDetailView(
                 box: box,
                 manifestId: viewModel.manifestId,
                 consignmentId: viewModel.consignment.id,
                 customerName: viewModel.consignment.customerName,
-                manifestName: viewModel.manifestName
-            )
-        }
-        .navigationDestination(for: Box.self) { box in
-            BoxDetailView(
-                box: box,
-                manifestId: viewModel.manifestId,
-                consignmentId: viewModel.consignment.id,
-                customerName: viewModel.consignment.customerName,
-                manifestName: viewModel.manifestName
+                manifestName: viewModel.manifestName,
+                courier: viewModel.courier
             )
         }
         .alert(
@@ -224,7 +225,7 @@ struct BoxListView: View {
             let before = Set(viewModel.boxes.map(\.id))
             await viewModel.createBox(type: .panel, wrappedBy: appState.operatorName, deviceId: appState.deviceId)
             isStartingBox = false
-            startedBox = viewModel.boxes.first { !before.contains($0.id) }
+            openedBox = viewModel.boxes.first { !before.contains($0.id) }
         }
     }
 
@@ -258,8 +259,10 @@ struct BoxListView: View {
 // MARK: - Labels
 
 extension BoxListView {
-    /// "BJS" from "BJS 24 Oct", the way the box screen reads it.
+    /// The job's courier when known, else "BJS" from "BJS 24 Oct", the way
+    /// the box screen reads it.
     private var courier: String {
+        if let known = viewModel.courier, !known.isEmpty { return known }
         let name = viewModel.manifestName
         guard let firstDigit = name.firstIndex(where: \.isNumber) else { return name }
         return String(name[..<firstDigit]).trimmingCharacters(in: .whitespaces)

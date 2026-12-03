@@ -402,6 +402,83 @@ final class JobIndexService {
         return try await post(url, body: EmptyBody(), timeout: 90)
     }
 
+    // MARK: - Packing a job panel by panel
+
+    /// Whether the job can be packed against its own panel labels, and where
+    /// that packing is: ready, packing, or on a courier manifest already.
+    func packingStatus(jobId: String) async throws -> JobPackingStatus {
+        if Configuration.isMock {
+            return JobPackingStatus(ok: true, available: true, reason: nil, state: "packing",
+                                    manifestCode: nil, packed: 0, expected: 24)
+        }
+        return try await get(URL(string: apiRoot + "/job-index/\(escaped(jobId))/packing"),
+                             missingMeans: .missingRoute("packing a job from its page"))
+    }
+
+    /// Start, or carry on with, the job's packing. Returns the manifest and
+    /// consignment the box screens scan against. Read it again each time the
+    /// job is opened: the packing manifest goes once the job moves to a
+    /// courier manifest.
+    func startPacking(jobId: String) async throws -> JobPackingStarted {
+        if Configuration.isMock {
+            // The mock despatch service's first consignment, so the box
+            // screens have something to show and nothing is written live.
+            return JobPackingStarted(
+                ok: true, manifestId: "manifest-001", manifestCode: "M-MOCK-J", onCourierManifest: false,
+                consignment: .init(id: "cons-001", jobIdentifier: "Lewis Nichols - 29248",
+                                   status: "scanning", packedCount: 0, expectedCount: 24),
+                error: nil
+            )
+        }
+        guard let url = URL(string: apiRoot + "/job-index/\(escaped(jobId))/packing") else {
+            throw JobIndexError.notConfigured
+        }
+        return try await post(url, body: EmptyBody())
+    }
+
+    /// Jobs being packed from their own page and not on a courier manifest
+    /// yet, for the Packing tab. Open one with `startPacking(jobId:)`.
+    func jobsBeingPacked() async throws -> [ManifestJobRow] {
+        if Configuration.isMock {
+            return [ManifestJobRow(jobId: "job-001", label: "Lewis Nichols – SO 29248", courier: "BJS",
+                                   state: "packing", packing: .init(packed: 6, expected: 24))]
+        }
+        let response: ManifestJobsResponse = try await get(
+            URL(string: apiRoot + "/despatch/manifest-jobs"),
+            missingMeans: .missingRoute("packing a job from its page")
+        )
+        return (response.jobs ?? []).filter { $0.state == "packing" }
+    }
+
+    /// The job's panels and those already packed, for checking scans in a
+    /// manual consignment's box. See `JobPanelList`.
+    func jobPanels(jobId: String) async throws -> JobPanelList {
+        if Configuration.isMock {
+            return JobPanelList(ok: true, available: false, reason: "Scans aren't checked in the demo.",
+                                project: nil, panels: nil, packed: nil, error: nil)
+        }
+        return try await get(URL(string: apiRoot + "/job-index/\(escaped(jobId))/panels"),
+                             missingMeans: .missingRoute("checking scans against the job"))
+    }
+
+    /// What's on the job, from its production files (ERP export, 3D model).
+    func productionFiles(jobId: String) async throws -> JobProductionFiles {
+        if Configuration.isMock {
+            let json = """
+            {"ok":true,"erp":{"path":"SO 10734.csv","uploadedAt":"2026-11-20T10:00:00Z","summary":{"parts":26,"totalAreaM2":9.4,
+             "packages":[{"group":"mdf","areaM2":6.1,"thinAreaM2":1.2,"parts":18,"colours":[{"colour":"Paintable MDF · 18 mm","areaM2":6.1}]},
+             {"group":"signature","areaM2":2.1,"thinAreaM2":0,"parts":8,"colours":[{"colour":"Sage · 18 mm","areaM2":2.1}]}],"labelled":true}},
+             "model":null,"figures":{"panels":26,"areas":[{"group":"mdf","areaM2":6.1},{"group":"signature","areaM2":2.1}],
+             "edges":104,"edgeLengthM":88.2,"cabinets":null,"cabinetDesigns":null,"fronts":null,"mismatch":null},
+             "cabinets":[{"name":"DMC","panels":6,"parts":["Top","Base","Left side","Right side","Back","Shelf"]},
+             {"name":"LDC","panels":8,"parts":["Top","Base","Left side","Right side","Back","Shelf","Door 1","Door 2"]}]}
+            """
+            return try decoder.decode(JobProductionFiles.self, from: Data(json.utf8))
+        }
+        return try await get(URL(string: apiRoot + "/job-index/\(escaped(jobId))/imports"),
+                             missingMeans: .missingRoute("the job's production files"))
+    }
+
     // MARK: - Fitting kit
 
     func fittingKit(jobId: String) async throws -> FittingKitResponse {
@@ -543,13 +620,15 @@ final class JobIndexService {
     // MARK: - Stations
 
     func stations() async throws -> [Station] {
+        if Configuration.isMock { return try await MockKitStore.shared.stations() }
         let response: StationsResponse = try await get(URL(string: apiRoot + "/stations"),
                                                        missingMeans: .missingRoute("workshop stations"))
         return response.stations
     }
 
     func stationQueue(id: String) async throws -> StationQueue {
-        try await get(URL(string: apiRoot + "/stations/\(escaped(id))"),
+        if Configuration.isMock { return try await MockKitStore.shared.stationQueue(id: id) }
+        return try await get(URL(string: apiRoot + "/stations/\(escaped(id))"),
                       missingMeans: .missingRoute("workshop stations"))
     }
 
