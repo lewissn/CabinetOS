@@ -49,6 +49,26 @@ struct BoardDay: Decodable, Identifiable {
     let ceiling: Streams
     let collections: [String]
     let events: [Event]
+    /// Each material and thickness cut on the day ("Sage · 18 mm"), largest
+    /// first. Nil from an older server.
+    let colours: [Board]?
+    /// Rough sheets the day cuts, all boards together. Nil from an older server.
+    let sheets: Int?
+    /// Panels cut on the day, from the jobs with an ERP export.
+    let parts: Int?
+
+    /// One material and thickness on the day.
+    struct Board: Decodable, Hashable {
+        /// "Sage · 18 mm"
+        let colour: String
+        let areaM2: Double
+        /// About how many sheets: its m² ÷ 2.5, rounded up once for the day.
+        /// Nil from an older server.
+        let sheets: Int?
+
+        /// "Sage 18 mm"
+        var name: String { colour.replacingOccurrences(of: " · ", with: " ") }
+    }
 
     struct Streams: Decodable {
         let mdf: Double

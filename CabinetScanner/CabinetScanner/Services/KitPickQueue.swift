@@ -135,6 +135,8 @@ final class KitPickQueue: ObservableObject {
             }
             problems[jobId] = response.reason == "not_on_kit"
                 ? "The fittings list has changed, so this kit has been reloaded. Check it against the box."
+                : response.reason == "tooling_not_checked"
+                ? "Not tooling-checked yet, so those ticks weren't saved. Pick this kit once the Tooling check step is completed in ShopVOX."
                 : response.error ?? "Some of those ticks weren't accepted."
             kitChanges[jobId, default: 0] += 1
             if response.reason != "not_on_kit" { return }

@@ -24,9 +24,19 @@ struct FittingKitResponse: Decodable {
     let shortagesProblem: String?
     /// Whether the job goes out with a kit at all. Nil from an older server.
     let need: KitNeed?
+    /// "done", "waiting" or "none" (no Tooling check step on the job). While
+    /// "waiting" the fittings can still change, and the server refuses ticks.
+    /// Nil from an older server.
+    let toolingCheck: String?
+    /// The sentence to show while the tooling check is waiting.
+    let toolingMessage: String?
+
+    /// Not tooling-checked yet: don't pick.
+    var isWaitingForToolingCheck: Bool { toolingCheck == "waiting" }
 
     private enum CodingKeys: String, CodingKey {
         case ok, kit, kitProblem, picking, photos, pickingProblem, shortages, shortagesProblem, need
+        case toolingCheck, toolingMessage
     }
 
     init(from decoder: Decoder) throws {
@@ -42,6 +52,8 @@ struct FittingKitResponse: Decodable {
         shortages = try? c.decodeIfPresent([KitShortage].self, forKey: .shortages)
         shortagesProblem = try? c.decodeIfPresent(String.self, forKey: .shortagesProblem)
         need = try? c.decodeIfPresent(KitNeed.self, forKey: .need)
+        toolingCheck = try? c.decodeIfPresent(String.self, forKey: .toolingCheck)
+        toolingMessage = try? c.decodeIfPresent(String.self, forKey: .toolingMessage)
     }
 }
 
@@ -69,6 +81,11 @@ struct KitProgress: Decodable, Hashable {
     let shortages: [Short]
     let photos: Int
     let lastChange: KitPicking.LastChange?
+    /// Items the fittings library doesn't know, picked by name. Nil from an
+    /// older server.
+    let unmapped: Int?
+    /// Of those, how many aren't picked yet.
+    let unmappedLeft: Int?
 
     struct Short: Decodable, Hashable {
         let key: String

@@ -268,11 +268,29 @@ struct FittingKitView: View {
         if let problem = viewModel.shortageProblem {
             Notice(text: problem, tone: .soon).section(top: PaperSpace.l)
         }
+        if response.isWaitingForToolingCheck {
+            Notice(text: response.toolingMessage
+                   ?? "The tooling check isn't done yet, so this kit's fittings may still change. Don't pick it until the Tooling check step is completed in ShopVOX.",
+                   tone: .held)
+                .section(top: PaperSpace.l)
+                .accessibilityAddTraits(.isHeader)
+        }
+        if let picking {
+            let left = picking.items.filter { !$0.mapped && !$0.done }.count
+            if left > 0 {
+                Notice(text: "\(Format.count(left, "fitting")) on this kit \(left == 1 ? "isn't" : "aren't") in the fittings library. \(left == 1 ? "It's" : "They're") listed first, in red: pick by the name on the list. \(left == 1 ? "It still goes" : "They still go") in the box.",
+                       tone: .held)
+                    .section(top: PaperSpace.l)
+            }
+        }
         sendState
 
         if let picking {
             orphans(picking.orphans)
             pickList(picking.items)
+                // Ticks would be refused until the check is done.
+                .disabled(response.isWaitingForToolingCheck)
+                .opacity(response.isWaitingForToolingCheck ? 0.45 : 1)
             photosSection.section()
             stepSection(picking).section()
         } else if let kit = response.kit {
@@ -477,7 +495,7 @@ struct FittingKitView: View {
             VStack(alignment: .leading, spacing: 0) {
                 PaperSectionHeader(KitCategory.title(group.category))
                 if group.category == KitPickItem.unmappedCategory {
-                    Notice(text: "The fittings library doesn't know these. They still go in the box.", tone: .soon)
+                    Notice(text: "The fittings library doesn't know these, so check each one by its name. They still go in the box.", tone: .held)
                         .padding(.vertical, PaperSpace.s)
                 }
                 ForEach(group.items) { item in row(item) }
@@ -694,6 +712,9 @@ private struct KitItemRow: View {
                             .strikethrough(item.done, color: PaperColor.tertiary)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.leading)
+                        if !item.mapped, !item.done {
+                            StatusText("Not in the fittings library", tone: .held, lineLimit: nil)
+                        }
                         if item.over {
                             StatusText("\(PaperFormat.int(item.picked - item.required)) too many: the kit may have changed", tone: .soon, lineLimit: nil)
                         }
@@ -758,7 +779,8 @@ private struct KitItemRow: View {
 }
 
 enum KitCategory {
-    /// Grouped in the order the server lists them; unknown fittings come last.
+    /// Grouped in the order the server lists them, except that fittings the
+    /// library doesn't know come first: they're the ones that get missed.
     static func grouped(_ items: [KitPickItem]) -> [(category: String, items: [KitPickItem])] {
         var groups: [(category: String, items: [KitPickItem])] = []
         for item in items {
@@ -767,6 +789,9 @@ enum KitCategory {
             } else {
                 groups.append((item.category, [item]))
             }
+        }
+        if let i = groups.firstIndex(where: { $0.category == KitPickItem.unmappedCategory }), i > 0 {
+            groups.insert(groups.remove(at: i), at: 0)
         }
         return groups
     }
@@ -1044,7 +1069,8 @@ private struct KitPhotoSheet: View {
 }
 
 /// The system camera. Hands back the photo, or nil if it was cancelled.
-private struct KitCameraView: UIViewControllerRepresentable {
+/// Packing photos use it too.
+struct KitCameraView: UIViewControllerRepresentable {
     let onFinish: (UIImage?) -> Void
 
     func makeUIViewController(context: Context) -> UIImagePickerController {

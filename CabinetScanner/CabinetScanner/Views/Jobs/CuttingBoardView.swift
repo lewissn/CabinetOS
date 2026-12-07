@@ -152,6 +152,7 @@ struct CuttingBoardView: View {
 
 private struct BoardDaySection: View {
     let day: BoardDay
+    @State private var showingBoards = false
 
     /// The streams worth a line: what the day is for, and anything booked on it
     /// regardless.
@@ -179,6 +180,9 @@ private struct BoardDaySection: View {
             ForEach(streams, id: \.name) { stream in
                 capacity(stream)
             }
+            if let boards = day.colours, !boards.isEmpty {
+                boardList(boards)
+            }
             if day.unknownM2 > 0 {
                 Text("Plus \(Format.count(day.unknownM2, "job")) with no m² yet")
                     .paperType(.caption, numeric: true)
@@ -203,6 +207,57 @@ private struct BoardDaySection: View {
         }
         .padding(.vertical, PaperSpace.m)
         .overlay(alignment: .bottom) { PaperHairline(color: PaperColor.hairlineSoft) }
+    }
+
+    /// "12 boards · 340 panels", opening to each material and thickness.
+    private func boardList(_ boards: [BoardDay.Board]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                withAnimation(.easeOut(duration: 0.2)) { showingBoards.toggle() }
+            } label: {
+                HStack(spacing: PaperSpace.xs) {
+                    Text(boardSummary(boards))
+                        .paperType(.caption, numeric: true)
+                        .foregroundStyle(PaperColor.ink)
+                    PaperIcon(showingBoards ? .chevronDown : .chevronRight, size: 10, color: PaperColor.tertiary)
+                }
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(showingBoards ? "Hides each material and thickness" : "Shows each material and thickness")
+            if showingBoards {
+                ForEach(boards, id: \.colour) { board in
+                    HStack(spacing: PaperSpace.s) {
+                        Text(board.name)
+                            .paperType(.caption)
+                            .foregroundStyle(PaperColor.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: PaperSpace.s)
+                        Text(boardLine(board))
+                            .paperType(.caption, numeric: true)
+                            .foregroundStyle(PaperColor.ink)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private func boardSummary(_ boards: [BoardDay.Board]) -> String {
+        var parts: [String] = []
+        let sheets = day.sheets ?? boards.compactMap(\.sheets).reduce(0, +)
+        if sheets > 0 { parts.append("About \(Format.count(sheets, "board"))") }
+        if parts.isEmpty { parts.append(Format.count(boards.count, "material")) }
+        if let panels = day.parts, panels > 0 { parts.append(Format.count(panels, "panel")) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "5 boards · 12.4 m²"
+    private func boardLine(_ board: BoardDay.Board) -> String {
+        let area = "\(PaperFormat.trimmed(board.areaM2)) m²"
+        guard let sheets = board.sheets else { return area }
+        return "\(Format.count(sheets, "board")) · \(area)"
     }
 
     private func capacity(_ stream: (name: String, used: Double, target: Double, ceiling: Double)) -> some View {

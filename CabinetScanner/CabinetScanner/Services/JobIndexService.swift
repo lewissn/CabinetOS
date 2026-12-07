@@ -156,6 +156,14 @@ private struct KitPhotoUploaded: Decodable {
     let photo: KitPhoto
 }
 
+private struct PackingPhotosList: Decodable {
+    let photos: [PackingPhoto]
+}
+
+private struct PackingPhotoUploaded: Decodable {
+    let photo: PackingPhoto
+}
+
 final class JobIndexService {
 
     private let apiRoot: String
@@ -402,6 +410,19 @@ final class JobIndexService {
         return try await post(url, body: EmptyBody(), timeout: 90)
     }
 
+    /// Packing has begun on a manual consignment: start the job's Pack & Wrap
+    /// step in ShopVOX. Safe to repeat; a step already running is left alone.
+    /// A labelled consignment needs no call: its first scan does this on the
+    /// server.
+    func packingStarted(jobId: String, manifestId: String) async throws -> PackingStartedResponse {
+        if Configuration.isMock { return PackingStartedResponse(ok: true, started: true, message: nil) }
+        let manifest = manifestId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? manifestId
+        guard let url = URL(string: apiRoot + "/job-index/\(escaped(jobId))/consignment/\(manifest)/started") else {
+            throw JobIndexError.notConfigured
+        }
+        return try await post(url, body: EmptyBody(), timeout: 60)
+    }
+
     // MARK: - Packing a job panel by panel
 
     /// Whether the job can be packed against its own panel labels, and where
@@ -609,6 +630,83 @@ final class JobIndexService {
         guard let url = URL(string: apiRoot + "/job-index/\(escaped(jobId))/kit/photos/\(escaped(photoId))") else {
             throw JobIndexError.notConfigured
         }
+        let (data, http) = try await send(try authorisedRequest(url, method: "DELETE", timeout: 20))
+        try throwIfNoAccessOrDown(http, data: data)
+        // A 404 means it has already gone, which is what was asked for.
+        guard (200...299).contains(http.statusCode) || http.statusCode == 404 else {
+            throw JobIndexError.server(http.statusCode)
+        }
+    }
+
+    // MARK: - Packing photos
+
+    /// Where a target's photos live on the server.
+    private func packingPhotosPath(_ target: PackingPhotoTarget) -> String {
+        switch target {
+        case .job(let jobId, _): return apiRoot + "/job-index/\(escaped(jobId))/packing/photos"
+        case .consignment(let id): return apiRoot + "/despatch/consignments/\(escaped(id))/photos"
+        }
+    }
+
+    func packingPhotos(_ target: PackingPhotoTarget) async throws -> [PackingPhoto] {
+        if Configuration.isMock { return [] }
+        let list: PackingPhotosList = try await get(URL(string: packingPhotosPath(target)),
+                                                    missingMeans: .missingRoute("packing photos"))
+        return list.photos
+    }
+
+    func uploadPackingPhoto(_ target: PackingPhotoTarget, jpeg: Data) async throws -> PackingPhoto {
+        guard let url = URL(string: packingPhotosPath(target)) else { throw JobIndexError.notConfigured }
+        let boundary = "CabinetOS-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        if case .job(_, let consignment?) = target {
+            field("consignmentKind", consignment.kind)
+            field("consignmentId", consignment.id)
+        }
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"packing.jpg\"\r\n".utf8))
+        body.append(Data("Content-Type: image/jpeg\r\n\r\n".utf8))
+        body.append(jpeg)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var request = try authorisedRequest(url, method: "POST", timeout: 60)
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = body
+
+        let (data, http) = try await send(request)
+        try throwIfNoAccessOrDown(http, data: data)
+        guard (200...299).contains(http.statusCode) else {
+            if http.statusCode == 404, (try? decoder.decode(APIErrorBody.self, from: data)) == nil {
+                throw JobIndexError.missingRoute("packing photos")
+            }
+            let error = try? decoder.decode(APIErrorBody.self, from: data)
+            throw JobIndexError.refused(message: error?.error ?? "The photo wasn't accepted.", reason: error?.reason)
+        }
+        do {
+            return try decoder.decode(PackingPhotoUploaded.self, from: data).photo
+        } catch {
+            throw JobIndexError.decoding(error.localizedDescription)
+        }
+    }
+
+    /// Private like kit photos: fetched with the token, from a path built from
+    /// the ids (never the response's `url`), so the token only goes here.
+    func packingPhotoData(_ target: PackingPhotoTarget, photo: PackingPhoto) async throws -> Data {
+        let path = photo.jobIndexId.map { apiRoot + "/job-index/\(escaped($0))/packing/photos" } ?? packingPhotosPath(target)
+        guard let url = URL(string: path + "/\(escaped(photo.id))") else { throw JobIndexError.notConfigured }
+        let (data, http) = try await send(try authorisedRequest(url, method: "GET", timeout: 30))
+        try throwIfNoAccessOrDown(http, data: data)
+        guard (200...299).contains(http.statusCode) else { throw JobIndexError.server(http.statusCode) }
+        return data
+    }
+
+    func deletePackingPhoto(_ target: PackingPhotoTarget, photo: PackingPhoto) async throws {
+        let path = photo.jobIndexId.map { apiRoot + "/job-index/\(escaped($0))/packing/photos" } ?? packingPhotosPath(target)
+        guard let url = URL(string: path + "/\(escaped(photo.id))") else { throw JobIndexError.notConfigured }
         let (data, http) = try await send(try authorisedRequest(url, method: "DELETE", timeout: 20))
         try throwIfNoAccessOrDown(http, data: data)
         // A 404 means it has already gone, which is what was asked for.

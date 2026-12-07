@@ -574,6 +574,14 @@ struct CourierConsignmentCreated: Decodable {
     let error: String?
 }
 
+/// The answer to POST …/consignment/:id/started.
+struct PackingStartedResponse: Decodable {
+    let ok: Bool
+    /// Whether Pack & Wrap is now running (or already was).
+    let started: Bool?
+    let message: String?
+}
+
 struct CourierConsignmentFinished: Decodable {
     let ok: Bool
     let finished: Bool?
@@ -873,4 +881,43 @@ struct JobProductionFiles: Decodable {
     }
 
     static func m2(_ value: Double) -> String { String(format: "%.1f m²", value) }
+}
+
+// MARK: - Packing photos
+//
+// Photos of a packed consignment, as the ShopVOX app used to take. Stored on
+// the job (GET/POST /api/job-index/:id/packing/photos), or on a labelled
+// consignment (GET/POST /api/despatch/consignments/:id/photos), which puts
+// them on its job too when the job is known. Private: read back with the token.
+
+/// Whose photos: a job's (optionally taken for one of its consignments), or a
+/// labelled consignment's.
+enum PackingPhotoTarget: Hashable {
+    /// `consignment.kind` is "despatch" (labelled) or "manual".
+    case job(String, consignment: (kind: String, id: String)?)
+    case consignment(String)
+
+    static func == (a: PackingPhotoTarget, b: PackingPhotoTarget) -> Bool { a.key == b.key }
+    func hash(into hasher: inout Hasher) { hasher.combine(key) }
+
+    private var key: String {
+        switch self {
+        case .job(let id, let c): "job:\(id):\(c?.kind ?? ""):\(c?.id ?? "")"
+        case .consignment(let id): "consignment:\(id)"
+        }
+    }
+}
+
+struct PackingPhoto: Decodable, Identifiable, Hashable {
+    let id: String
+    /// Nil for a photo of a courier manifest's consignment whose job isn't linked.
+    let jobIndexId: String?
+    let contentType: String
+    let sizeBytes: Int
+    let note: String?
+    /// "device:pack-ipad" or "user:lewis".
+    let takenBy: String
+    let takenAt: String
+
+    var takenByName: String { takenBy.split(separator: ":", maxSplits: 1).last.map(String.init) ?? takenBy }
 }

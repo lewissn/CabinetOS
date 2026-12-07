@@ -33,11 +33,15 @@ struct StationQueue: Decodable {
     /// "on": those steps complete by themselves after Pack & Wrap. "trial":
     /// nothing is written yet.
     let noKitMode: String?
+    /// Fitting kits only: kits going out soon whose job hasn't been through
+    /// the tooling check, so their fittings may still change. Not to be
+    /// picked yet. Nil from a server that predates the check.
+    let notChecked: [StationJob]?
     let notes: [String]
 
-    var isEmpty: Bool { inProgress.isEmpty && ready.isEmpty && booked.isEmpty && (noKit ?? []).isEmpty }
+    var isEmpty: Bool { inProgress.isEmpty && ready.isEmpty && booked.isEmpty && (noKit ?? []).isEmpty && (notChecked ?? []).isEmpty }
 
-    var allJobs: [StationJob] { inProgress + ready + booked + (noKit ?? []) }
+    var allJobs: [StationJob] { inProgress + ready + booked + (noKit ?? []) + (notChecked ?? []) }
 
     func job(salesOrder: String) -> StationJob? {
         allJobs.first { $0.salesOrderNumber == salesOrder }
@@ -76,6 +80,9 @@ struct StationJob: Decodable, Identifiable, Hashable {
     /// Fitting kits only: how far picking has got. Nil with no kit list, or
     /// from a server that predates it.
     let progress: KitProgress?
+    /// Fitting kits only: "done", "waiting" or "none". "waiting" means the
+    /// fittings may still change at the tooling check. Nil from an older server.
+    let toolingCheck: String?
     let actions: Actions
 
     struct AutoComplete: Decodable, Hashable {
@@ -96,6 +103,8 @@ struct StationJob: Decodable, Identifiable, Hashable {
     var isHalted: Bool { state == "paused" || state == "idling" || state == "stopped" }
     /// Not reached this station yet: listed because it's due out soon.
     var isPending: Bool { state == "pending" }
+    /// Not tooling-checked yet: its fittings may still change.
+    var isWaitingForToolingCheck: Bool { toolingCheck == "waiting" }
 
     var displayName: String { customer ?? salesOrderNumber.map { "SO \($0)" } ?? "This job" }
 
