@@ -140,6 +140,9 @@ struct JobDetailView: View {
             // steps. It says nothing, and takes no room, until there is one.
             JobConsignmentSection()
 
+            // Photos of the packed consignment, from any courier's packing.
+            PackingPhotosSection(target: .job(jobId, consignment: nil), quietWhenEmpty: true).section()
+
             moreSections(detail).section()
 
             if let urlString = detail.shopvoxUrl, let url = URL(string: urlString) {

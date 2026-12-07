@@ -30,6 +30,8 @@ final class ManualBoxDetailViewModel: ObservableObject {
     private let service = ManualManifestService()
     private let jobService = JobIndexService()
     private var panelsLoad: Task<Void, Never>?
+    /// Consignments that have told the server packing began, this run of the app.
+    private static var packingStarted: Set<String> = []
 
     init(box: ManualManifestBox, manifestName: String, courierName: String?, isManifestFinished: Bool, jobIndexId: String? = nil) {
         self.box = box
@@ -129,12 +131,29 @@ final class ManualBoxDetailViewModel: ObservableObject {
             }
             HapticService.success()
             HapticService.playTickSound()
+            notePackingStarted()
             refusal = nil
             let unchecked = jobIndexId != nil && !panelsAreChecked
             toastMessage = "Added \(triplet.cabinetName) — Part \(triplet.partNumber)\(unchecked ? " (not checked)" : "")"
         } catch {
             errorMessage = error.localizedDescription
             HapticService.error()
+        }
+    }
+
+    /// The first thing into a job's consignment starts its Pack & Wrap step in
+    /// ShopVOX. Once per consignment per run; it never holds up packing.
+    private func notePackingStarted() {
+        guard let jobIndexId, !isManifestFinished, !Self.packingStarted.contains(box.manifestId) else { return }
+        Self.packingStarted.insert(box.manifestId)
+        let manifestId = box.manifestId
+        Task { [jobService] in
+            do {
+                _ = try await jobService.packingStarted(jobId: jobIndexId, manifestId: manifestId)
+            } catch {
+                // Try again with the next item.
+                await MainActor.run { _ = Self.packingStarted.remove(manifestId) }
+            }
         }
     }
 
@@ -151,6 +170,7 @@ final class ManualBoxDetailViewModel: ObservableObject {
                 items.append(item)
             }
             HapticService.success()
+            notePackingStarted()
             toastMessage = "Added \(name) (x\(item.qty))"
         } catch {
             errorMessage = error.localizedDescription

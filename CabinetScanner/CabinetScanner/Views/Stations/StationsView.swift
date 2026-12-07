@@ -510,7 +510,7 @@ struct KitNext {
 // tick, and finishing happens on the kit, where the photo is asked for.
 
 struct KitQueueGroup: Identifiable {
-    enum Kind { case day, waitingOnStock, comingUp, nothingToPick }
+    enum Kind { case day, waitingOnStock, notChecked, comingUp, nothingToPick }
 
     let id: String
     let title: String
@@ -547,6 +547,9 @@ enum KitQueuePlan {
                           })
         }
         if !waiting.isEmpty { groups.append(KitQueueGroup(id: "stock", title: "Waiting on stock", kind: .waitingOnStock, jobs: waiting)) }
+        if let unchecked = queue.notChecked, !unchecked.isEmpty {
+            groups.append(KitQueueGroup(id: "tooling", title: "Waiting for the tooling check", kind: .notChecked, jobs: unchecked))
+        }
         if !comingUp.isEmpty { groups.append(KitQueueGroup(id: "coming", title: "Coming up", kind: .comingUp, jobs: comingUp)) }
         if let none = queue.noKit, !none.isEmpty {
             groups.append(KitQueueGroup(id: "none", title: "Nothing to pick", kind: .nothingToPick, jobs: none))
@@ -667,6 +670,9 @@ private struct KitQueueRow: View {
                 ForEach(shortLines, id: \.self) { line in
                     StatusText(line, tone: .held, lineLimit: 2)
                 }
+                if let unknown = unmappedLine {
+                    StatusText(unknown, tone: .held, lineLimit: 2)
+                }
             }
             .padding(.vertical, PaperSpace.m)
             .padding(.horizontal, isSelected ? PaperSpace.s : 0)
@@ -685,7 +691,12 @@ private struct KitQueueRow: View {
     }
 
     private var status: (text: String, tone: Tone)? {
+        if job.isWaitingForToolingCheck {
+            return ("Not tooling-checked yet: don't pick. The fittings may still change.", .held)
+        }
         switch kind {
+        case .notChecked:
+            return ("Not tooling-checked yet: don't pick. The fittings may still change.", .held)
         case .comingUp:
             return (job.nowAt.map { "Not at kits yet: now at \($0)" } ?? "Not at kits yet", .neutral)
         case .nothingToPick:
@@ -711,6 +722,12 @@ private struct KitQueueRow: View {
         }
         if job.isHalted, counts.done > 0 { return ("Paused", .progress) }
         return nil
+    }
+
+    /// "2 fittings not in the library": the ones that get missed.
+    private var unmappedLine: String? {
+        guard kind != .nothingToPick, let left = job.progress?.unmappedLeft, left > 0 else { return nil }
+        return "\(Format.count(left, "fitting")) not in the fittings library"
     }
 
     /// "Waiting on 4 × Drawer runner 500 mm (pair)", two at most.

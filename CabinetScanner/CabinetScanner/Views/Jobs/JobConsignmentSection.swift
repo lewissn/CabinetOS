@@ -1,4 +1,5 @@
 import CabinetDesign
+import PhotosUI
 import SwiftUI
 
 // MARK: - Courier consignment, from the job page
@@ -597,4 +598,268 @@ private extension ISO8601DateFormatter {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+}
+
+// MARK: - Packing photos
+//
+// A photo or two of the consignment once it's packed, as the bench used to
+// take in the ShopVOX app: for a damage claim, or "was it in the box?". On the
+// job screen, and offered when a consignment is finished.
+
+@MainActor
+final class PackingPhotosViewModel: ObservableObject {
+    let target: PackingPhotoTarget
+    @Published private(set) var photos: [PackingPhoto] = []
+    @Published private(set) var hasLoaded = false
+    @Published private(set) var isUploading = false
+    @Published var problem: String?
+
+    private let service = JobIndexService()
+
+    init(target: PackingPhotoTarget) {
+        self.target = target
+    }
+
+    func load() async {
+        do {
+            photos = try await service.packingPhotos(target)
+            problem = nil
+        } catch {
+            // Not there yet on an older server: say nothing, offer nothing.
+            if case .missingRoute? = error as? JobIndexError { photos = [] } else { problem = describe(error) }
+        }
+        hasLoaded = true
+    }
+
+    func upload(_ image: UIImage) async {
+        isUploading = true
+        defer { isUploading = false }
+        guard let jpeg = await Task.detached(priority: .userInitiated, operation: { KitPhotoEncoder.jpeg(from: image) }).value else {
+            problem = "That photo couldn't be prepared. Take it again."
+            return
+        }
+        do {
+            photos.append(try await service.uploadPackingPhoto(target, jpeg: jpeg))
+            problem = nil
+            HapticService.success()
+        } catch {
+            problem = describe(error)
+            HapticService.error()
+        }
+    }
+
+    func delete(_ photo: PackingPhoto) async {
+        do {
+            try await service.deletePackingPhoto(target, photo: photo)
+            photos.removeAll { $0.id == photo.id }
+            problem = nil
+        } catch {
+            problem = describe(error)
+        }
+    }
+
+    private func describe(_ error: Error) -> String {
+        if case .missingRoute? = error as? JobIndexError { return "Packing photos aren't on the server yet." }
+        return (error as? JobIndexError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+/// Fetched with the device's token and kept for the session.
+@MainActor
+private enum PackingPhotoCache {
+    static let images = NSCache<NSString, UIImage>()
+    static let service = JobIndexService()
+}
+
+private struct PackingPhotoImage: View {
+    let target: PackingPhotoTarget
+    let photo: PackingPhoto
+    var contentMode: ContentMode = .fill
+
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            PaperColor.segment
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+            } else if failed {
+                PaperIcon(.alert, size: 18, color: PaperColor.tertiary)
+            } else {
+                ProgressView().tint(PaperColor.secondary)
+            }
+        }
+        .task(id: photo.id) {
+            if let cached = PackingPhotoCache.images.object(forKey: photo.id as NSString) {
+                image = cached
+                return
+            }
+            do {
+                let data = try await PackingPhotoCache.service.packingPhotoData(target, photo: photo)
+                guard let loaded = UIImage(data: data) else { throw JobIndexError.server(-1) }
+                PackingPhotoCache.images.setObject(loaded, forKey: photo.id as NSString)
+                image = loaded
+            } catch {
+                failed = !Task.isCancelled
+            }
+        }
+    }
+}
+
+/// The photos, a grid, and Take a photo / Choose from library.
+struct PackingPhotosSection: View {
+    @StateObject private var viewModel: PackingPhotosViewModel
+    /// Above the grid, e.g. "Packed. Take a photo of the boxes before they go."
+    private let prompt: String?
+    /// On the job screen, say nothing until there are photos or one is wanted.
+    private let quietWhenEmpty: Bool
+
+    @State private var showingCamera = false
+    @State private var showingLibrary = false
+    @State private var libraryItem: PhotosPickerItem?
+    @State private var viewing: PackingPhoto?
+    @State private var deleting: PackingPhoto?
+    @State private var expanded = false
+
+    init(target: PackingPhotoTarget, prompt: String? = nil, quietWhenEmpty: Bool = false) {
+        _viewModel = StateObject(wrappedValue: PackingPhotosViewModel(target: target))
+        self.prompt = prompt
+        self.quietWhenEmpty = quietWhenEmpty
+    }
+
+    private var cameraAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PaperSectionHeader("Packing photos") {
+                if !viewModel.photos.isEmpty {
+                    Text(PaperFormat.int(viewModel.photos.count)).paperType(.footnote, numeric: true).foregroundStyle(PaperColor.tertiary)
+                }
+            }
+            if let prompt {
+                Text(prompt)
+                    .paperType(.subhead)
+                    .foregroundStyle(PaperColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, PaperSpace.xs)
+            }
+            // On the job screen a failed read says nothing until a photo's wanted.
+            if let problem = viewModel.problem, !quietWhenEmpty || expanded || !viewModel.photos.isEmpty {
+                Notice(text: problem, tone: .soon).padding(.top, PaperSpace.s)
+            }
+            if !viewModel.photos.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: PaperSpace.s)], spacing: PaperSpace.s) {
+                    ForEach(viewModel.photos) { photo in
+                        Button {
+                            viewing = photo
+                        } label: {
+                            PackingPhotoImage(target: viewModel.target, photo: photo)
+                                .frame(minWidth: 0, maxWidth: .infinity)
+                                .aspectRatio(1, contentMode: .fill)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Packing photo taken by \(photo.takenByName)")
+                        .contextMenu {
+                            Button("Delete photo", role: .destructive) { deleting = photo }
+                        }
+                    }
+                }
+                .padding(.top, PaperSpace.m)
+            }
+            if !quietWhenEmpty || !viewModel.photos.isEmpty || expanded {
+                buttons.padding(.top, PaperSpace.m)
+            } else if viewModel.hasLoaded {
+                Button("Add a photo of the packed consignment") { expanded = true }
+                    .buttonStyle(.paperText(PaperColor.ink, .subhead, weight: .medium))
+                    .frame(minHeight: 44)
+            }
+        }
+        .task { await viewModel.load() }
+        .fullScreenCover(isPresented: $showingCamera) {
+            KitCameraView { image in
+                showingCamera = false
+                if let image { Task { await viewModel.upload(image) } }
+            }
+            .ignoresSafeArea()
+        }
+        .photosPicker(isPresented: $showingLibrary, selection: $libraryItem, matching: .images)
+        .onChange(of: libraryItem) { _, item in
+            guard let item else { return }
+            libraryItem = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                    await viewModel.upload(image)
+                }
+            }
+        }
+        .sheet(item: $viewing) { photo in
+            SheetScreen("Packing photo") {
+                VStack(alignment: .leading, spacing: PaperSpace.m) {
+                    PackingPhotoImage(target: viewModel.target, photo: photo, contentMode: .fit)
+                        .frame(minHeight: 280)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    Text(takenLine(photo)).paperType(.footnote, numeric: true).foregroundStyle(PaperColor.secondary)
+                    Button("Delete photo", role: .destructive) {
+                        viewing = nil
+                        deleting = photo
+                    }
+                    .buttonStyle(.paperText(PaperColor.danger, .subhead, weight: .medium))
+                }
+                .padding(.top, PaperSpace.m)
+            }
+            .paperSheet()
+        }
+        .confirmationDialog("Delete this packing photo?",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible,
+                            presenting: deleting) { photo in
+            Button("Delete photo", role: .destructive) { Task { await viewModel.delete(photo) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It comes off the job on Cabinet Lab too.")
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: PaperSpace.m) {
+            if cameraAvailable {
+                Button(viewModel.photos.isEmpty ? "Take a photo" : "Take another") { showingCamera = true }
+                    .buttonStyle(.paperPill(.outline, .regular, fullWidth: true))
+            }
+            Button("From library") { showingLibrary = true }
+                .buttonStyle(.paperPill(.outline, .regular, fullWidth: true))
+        }
+        .disabled(viewModel.isUploading)
+        .overlay {
+            if viewModel.isUploading { ProgressView().tint(PaperColor.secondary) }
+        }
+    }
+
+    private func takenLine(_ photo: PackingPhoto) -> String {
+        let when = DateFormatters.parseISO8601(photo.takenAt).map { Format.when($0) }
+        return ["Taken by \(photo.takenByName)", when].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// Offered when a consignment is finished: photos, then Done.
+struct PackedPhotosSheet: View {
+    let target: PackingPhotoTarget
+    let title: String
+    let onDone: () -> Void
+
+    var body: some View {
+        SheetScreen("Packed") {
+            VStack(alignment: .leading, spacing: PaperSpace.l) {
+                Notice(text: "\(title) is finished.", tone: .done, glyph: .check)
+                PackingPhotosSection(target: target, prompt: "Take a photo or two of the packed consignment before it goes: they're kept on the job for any damage claim.")
+                Button("Done", action: onDone)
+                    .buttonStyle(.paperPill(.accent, .large, fullWidth: true))
+                    .padding(.top, PaperSpace.l)
+            }
+            .padding(.top, PaperSpace.m)
+        }
+    }
 }

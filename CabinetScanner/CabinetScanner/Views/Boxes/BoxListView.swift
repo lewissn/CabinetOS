@@ -17,6 +17,8 @@ struct BoxListView: View {
     /// bounced back and Back skipped past the job.
     @State private var openedBox: Box?
     @State private var isStartingBox = false
+    /// Finished: offer photos of the packed consignment before leaving.
+    @State private var showingPackedPhotos = false
     @EnvironmentObject private var toaster: Toaster
     @AppStorage("labels.printOnClose") private var printOnClose = true
     private let back: String
@@ -154,12 +156,15 @@ struct BoxListView: View {
             await viewModel.loadBoxes()
         }
         .onChange(of: viewModel.isComplete) { _, complete in
-            if complete {
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    dismiss()
-                }
+            if complete { showingPackedPhotos = true }
+        }
+        // Photos of the packed consignment, as the ShopVOX app used to take;
+        // leaving the sheet leaves the consignment, as finishing did before.
+        .sheet(isPresented: $showingPackedPhotos, onDismiss: { dismiss() }) {
+            PackedPhotosSheet(target: .consignment(consignment.id), title: consignment.title) {
+                showingPackedPhotos = false
             }
+            .paperSheet(detents: [.large])
         }
     }
 

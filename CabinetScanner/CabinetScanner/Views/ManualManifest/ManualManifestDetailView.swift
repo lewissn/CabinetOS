@@ -51,6 +51,14 @@ struct ManualManifestDetailView: View {
                         FinishStepsOutcome(result: outcome).paperListRow(top: PaperSpace.l)
                     }
 
+                    // Finished and linked to its job: photos of the packed
+                    // consignment go on the job, as the ShopVOX app's did.
+                    if manifest.isFinished, let jobId = manifest.jobIndexId {
+                        PackingPhotosSection(target: .job(jobId, consignment: (kind: "manual", id: manifest.id)),
+                                             prompt: "A photo or two of the packed consignment, kept on the job for any damage claim.")
+                            .paperListRow(top: PaperSpace.xxl)
+                    }
+
                     if !viewModel.openBoxes.isEmpty {
                         PaperSectionHeader("Open boxes").paperListRow(top: PaperSpace.section)
                         ForEach(viewModel.openBoxes) { box in
