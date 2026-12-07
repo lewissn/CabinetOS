@@ -62,7 +62,21 @@ final class JobLabelScanCoordinator: ObservableObject, CameraServiceDelegate {
     /// Where the found label is on screen, for the corners to close on.
     @Published var lock: CGRect?
     var onFound: ((JobLabelTarget) -> Void)?
+    /// Set where a panel's label will do as well (a station): called with the
+    /// project name from the label's long QR.
+    var onPanel: ((String) -> Void)? {
+        didSet { if onPanel != nil { hint = "Hold a job label, or any panel's label, in the frame" } }
+    }
     private var found = false
+
+    /// The project name on a panel label: the long QR ("Jeremy Foster -
+    /// 13304"), never the short cabinet one ("LDC", "B-2").
+    static func panelProject(in payloads: [String]) -> String? {
+        payloads
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 8 && $0.contains(" ") && !$0.contains("://") }
+            .max { $0.count < $1.count }
+    }
 
     func start() {
         found = false
@@ -98,6 +112,18 @@ final class JobLabelScanCoordinator: ObservableObject, CameraServiceDelegate {
                 try? await Task.sleep(for: .seconds(UIAccessibility.isReduceMotionEnabled ? 0.2 : 0.5))
                 stop()
                 onFound?(target)
+            } else if let onPanel, let project = Self.panelProject(in: codes.map(\.payload)) {
+                found = true
+                HapticService.success()
+                if let code = codes.first(where: { $0.payload.trimmingCharacters(in: .whitespacesAndNewlines) == project }) {
+                    lock = geometry.rect(forVisionBox: code.boundingBox) ?? .zero
+                }
+                hint = "Found \(project)"
+                try? await Task.sleep(for: .seconds(UIAccessibility.isReduceMotionEnabled ? 0.2 : 0.5))
+                stop()
+                onPanel(project)
+            } else if onPanel != nil, !codes.isEmpty {
+                hint = "Hold the panel label's long QR code in the frame"
             } else if !codes.isEmpty {
                 hint = "That QR isn't a job label. Panel labels are scanned from a box in Packing."
             }
@@ -107,6 +133,8 @@ final class JobLabelScanCoordinator: ObservableObject, CameraServiceDelegate {
 
 struct JobLabelScannerView: View {
     let onFound: (JobLabelTarget) -> Void
+    /// Where a panel's label is accepted too; nil everywhere else.
+    var onPanel: ((String) -> Void)? = nil
     let onCancel: () -> Void
 
     @StateObject private var coordinator = JobLabelScanCoordinator()
@@ -144,6 +172,7 @@ struct JobLabelScannerView: View {
         }
         .onAppear {
             coordinator.onFound = onFound
+            coordinator.onPanel = onPanel
             coordinator.start()
         }
         .onDisappear {

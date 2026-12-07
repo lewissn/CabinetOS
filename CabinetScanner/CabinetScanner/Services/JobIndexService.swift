@@ -423,6 +423,19 @@ final class JobIndexService {
         return try await post(url, body: EmptyBody(), timeout: 60)
     }
 
+    /// The job a panel belongs to, from the project name in its label's long
+    /// QR. Empty when no job is known by it; several when the name names more
+    /// than one, and the station asks which.
+    func jobsForPanel(project: String) async throws -> PanelJobsResponse {
+        if Configuration.isMock {
+            return PanelJobsResponse(ok: true, project: project, matchedOn: "erp_export",
+                                     jobs: [PanelJob(id: "mock-job", salesOrderNumber: "9731", customer: project, title: nil, currentStep: nil)])
+        }
+        var components = URLComponents(string: apiRoot + "/job-index/by-panel")
+        components?.queryItems = [URLQueryItem(name: "project", value: project)]
+        return try await get(components?.url, missingMeans: .missingRoute("finding a job from a panel"))
+    }
+
     // MARK: - Packing a job panel by panel
 
     /// Whether the job can be packed against its own panel labels, and where

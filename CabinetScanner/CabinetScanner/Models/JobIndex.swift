@@ -575,6 +575,24 @@ struct CourierConsignmentCreated: Decodable {
 }
 
 /// The answer to POST …/consignment/:id/started.
+/// The jobs a panel's project name belongs to (GET /api/job-index/by-panel).
+struct PanelJobsResponse: Decodable {
+    let ok: Bool
+    let project: String
+    let matchedOn: String?
+    let jobs: [PanelJob]
+}
+
+struct PanelJob: Decodable, Hashable, Identifiable {
+    let id: String
+    let salesOrderNumber: String?
+    let customer: String?
+    let title: String?
+    let currentStep: String?
+
+    var displayName: String { customer ?? title ?? salesOrderNumber.map { "Sales order \($0)" } ?? "Job" }
+}
+
 struct PackingStartedResponse: Decodable {
     let ok: Bool
     /// Whether Pack & Wrap is now running (or already was).

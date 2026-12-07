@@ -23,6 +23,12 @@ struct StationsView: View {
     @State private var width: CGFloat = 0
     /// The kit open beside the queue, on a wide screen.
     @State private var openKit: KitLink?
+    /// A panel scanned from a stack: the project being looked up, then the job
+    /// found (shown with its Start / Finish), or the jobs to choose from.
+    @State private var findingPanel: String?
+    @State private var scannedJob: ScannedPanelJob?
+    @State private var panelChoice: PanelChoice?
+    @State private var panelProblem: String?
 
     private var current: Station? { viewModel.stations.first { $0.id == currentId } }
 
@@ -77,11 +83,44 @@ struct StationsView: View {
                         scanningLabel = false
                         open(target)
                     },
+                    // Any panel off the stack finds its job, except at the
+                    // kit station, which works from fittings, not panels.
+                    onPanel: current?.isKit == true ? nil : { project in
+                        scanningLabel = false
+                        openPanel(project)
+                    },
                     onCancel: { scanningLabel = false }
                 )
             }
+            .sheet(item: $scannedJob) { scanned in
+                scannedSheet(scanned)
+                    .presentationDetents([.medium, .large])
+            }
+            .confirmationDialog("Which job is this panel from?", isPresented: Binding(
+                get: { panelChoice != nil }, set: { if !$0 { panelChoice = nil } }
+            ), titleVisibility: .visible, presenting: panelChoice) { choice in
+                ForEach(choice.jobs) { job in
+                    Button("\(job.displayName)\(job.salesOrderNumber.map { " · SO \($0)" } ?? "")") { openFound(job) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { choice in
+                Text("More than one job is known as “\(choice.project)”.")
+            }
+            .alert("Panel not matched", isPresented: Binding(
+                get: { panelProblem != nil }, set: { if !$0 { panelProblem = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(panelProblem ?? "")
+            }
             .safeAreaInset(edge: .bottom) {
-                if let outcome = viewModel.outcome {
+                if let findingPanel {
+                    LoadingLine("Finding the job for \(findingPanel)")
+                        .paperMargins()
+                        .padding(.vertical, PaperSpace.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(PaperColor.paper)
+                } else if let outcome = viewModel.outcome {
                     StepActionBanner(result: outcome) { viewModel.outcome = nil }
                 }
             }
@@ -105,7 +144,7 @@ struct StationsView: View {
 
     private var titleBar: some View {
         ScreenTitle(current?.label ?? "Stations") {
-            BarIcon(glyph: .qr, label: "Scan a job label") { scanningLabel = true }
+            BarIcon(glyph: .qr, label: current?.isKit == true ? "Scan a job label" : "Scan a job or panel label") { scanningLabel = true }
         }
     }
 
@@ -309,6 +348,69 @@ struct StationsView: View {
             if isSplit { openKit = KitLink(job) } else { path.append(KitLink(job)) }
         } else {
             path.append(LinkedJob(id: job.jobId, title: job.customer))
+        }
+    }
+
+    // MARK: - A panel from the stack
+
+    /// One panel scanned at the station: find its job. If the job is in this
+    /// station's queue its Start / Finish comes up right away; if not, its page
+    /// opens. One scan per job, and only when someone chooses to.
+    private func openPanel(_ project: String) {
+        path = NavigationPath()
+        findingPanel = project
+        Task {
+            defer { findingPanel = nil }
+            do {
+                let found = try await JobIndexService().jobsForPanel(project: project)
+                switch found.jobs.count {
+                case 0:
+                    panelProblem = "No job is known as “\(project)” yet. Its ERP export may not be on the job's page: search for the job instead."
+                case 1:
+                    openFound(found.jobs[0])
+                default:
+                    panelChoice = PanelChoice(project: project, jobs: found.jobs)
+                }
+            } catch {
+                panelProblem = error.localizedDescription
+            }
+        }
+    }
+
+    private func openFound(_ job: PanelJob) {
+        panelChoice = nil
+        if viewModel.queue?.job(jobId: job.id) != nil {
+            scannedJob = ScannedPanelJob(id: job.id, name: job.displayName)
+        } else {
+            path.append(LinkedJob(id: job.id, title: job.customer))
+        }
+    }
+
+    /// The scanned job with this station's buttons. Read from the queue so it
+    /// follows the latest state; tapping a button closes it, and the result
+    /// shows in the banner as for any row.
+    @ViewBuilder
+    private func scannedSheet(_ scanned: ScannedPanelJob) -> some View {
+        SheetScreen(current?.label ?? "Station") {
+            if let current, let job = viewModel.queue?.job(jobId: scanned.id) {
+                StationJobRow(
+                    job: job,
+                    finishesInKit: current.isKit,
+                    isMoving: viewModel.moving == job.id,
+                    isAnyMoving: viewModel.moving != nil,
+                    open: {
+                        scannedJob = nil
+                        openRow(job, station: current)
+                    },
+                    tap: { action in
+                        scannedJob = nil
+                        perform(action, on: job)
+                    }
+                )
+            } else {
+                Notice(text: "\(scanned.name) isn't at \(current?.label ?? "this station") any more.", tone: .neutral)
+                    .padding(.top, PaperSpace.m)
+            }
         }
     }
 
@@ -737,4 +839,16 @@ private struct KitQueueRow: View {
         if shorts.count > 2 { lines.append("and \(Format.count(shorts.count - 2, "more item"))") }
         return lines
     }
+}
+
+/// A job found from a scanned panel, shown with the station's buttons.
+private struct ScannedPanelJob: Identifiable {
+    let id: String
+    let name: String
+}
+
+/// A panel's project name that more than one job is known by.
+private struct PanelChoice {
+    let project: String
+    let jobs: [PanelJob]
 }
