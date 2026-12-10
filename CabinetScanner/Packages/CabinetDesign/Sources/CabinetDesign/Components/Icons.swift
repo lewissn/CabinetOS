@@ -10,6 +10,8 @@ public enum PaperGlyph: Sendable, CaseIterable {
     case today, job, box, truck, printer, bell, station, stock, pause, play, alert, qr, settings, keyboard, minus
     // Added for the CabinetScanner refresh
     case torch, more, offline, sync, trash
+    // Packing photos
+    case camera
 
     public func path(in rect: CGRect) -> Path {
         let s = min(rect.width, rect.height) / 24
@@ -143,6 +145,10 @@ public enum PaperGlyph: Sendable, CaseIterable {
             path.move(to: p(12 + 7 * cos(.pi / 9), 12 + 7 * sin(.pi / 9)))
             path.addArc(center: p(12, 12), radius: 7 * s, startAngle: .degrees(20), endAngle: .degrees(160), clockwise: false)
             path.move(to: p(5.4, 18.4)); path.addLine(to: p(5.4, 14.4)); path.addLine(to: p(9.2, 14.4))
+        case .camera:
+            path.move(to: p(3.5, 9)); path.addLine(to: p(8, 9)); path.addLine(to: p(9.5, 6)); path.addLine(to: p(14.5, 6))
+            path.addLine(to: p(16, 9)); path.addLine(to: p(20.5, 9)); path.addLine(to: p(20.5, 19)); path.addLine(to: p(3.5, 19)); path.closeSubpath()
+            path.addEllipse(in: circle(12, 13.8, 3.2))
         case .trash:
             path.move(to: p(4.5, 7)); path.addLine(to: p(19.5, 7))
             path.move(to: p(9.5, 7)); path.addLine(to: p(9.5, 4.5)); path.addLine(to: p(14.5, 4.5)); path.addLine(to: p(14.5, 7))

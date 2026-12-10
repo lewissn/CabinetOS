@@ -707,20 +707,12 @@ private struct PackingPhotoImage: View {
     }
 }
 
-/// The photos, a grid, and Take a photo / Choose from library.
+/// The photos, a grid, and Take a photo / Choose from library, with photos of
+/// its own: for a screen with one place to add them.
 struct PackingPhotosSection: View {
     @StateObject private var viewModel: PackingPhotosViewModel
-    /// Above the grid, e.g. "Packed. Take a photo of the boxes before they go."
     private let prompt: String?
-    /// On the job screen, say nothing until there are photos or one is wanted.
     private let quietWhenEmpty: Bool
-
-    @State private var showingCamera = false
-    @State private var showingLibrary = false
-    @State private var libraryItem: PhotosPickerItem?
-    @State private var viewing: PackingPhoto?
-    @State private var deleting: PackingPhoto?
-    @State private var expanded = false
 
     init(target: PackingPhotoTarget, prompt: String? = nil, quietWhenEmpty: Bool = false) {
         _viewModel = StateObject(wrappedValue: PackingPhotosViewModel(target: target))
@@ -728,9 +720,132 @@ struct PackingPhotosSection: View {
         self.quietWhenEmpty = quietWhenEmpty
     }
 
-    private var cameraAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+    var body: some View {
+        PackingPhotosPanel(prompt: prompt, quietWhenEmpty: quietWhenEmpty)
+            .environmentObject(viewModel)
+            .task { await viewModel.load() }
+    }
+}
+
+/// One set of packing photos shared down a screen: the job page adds them from
+/// a button near the top and shows them further down.
+struct PackingPhotosScope<Content: View>: View {
+    @StateObject private var viewModel: PackingPhotosViewModel
+    @ViewBuilder var content: () -> Content
+
+    init(target: PackingPhotoTarget, @ViewBuilder content: @escaping () -> Content) {
+        _viewModel = StateObject(wrappedValue: PackingPhotosViewModel(target: target))
+        self.content = content
+    }
 
     var body: some View {
+        content()
+            .environmentObject(viewModel)
+            .task { await viewModel.load() }
+    }
+}
+
+private var cameraAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+
+/// The camera and the photo library, uploading whatever comes back.
+private struct PackingPhotoPickers: ViewModifier {
+    @EnvironmentObject private var viewModel: PackingPhotosViewModel
+    @Binding var showingCamera: Bool
+    @Binding var showingLibrary: Bool
+    @State private var libraryItem: PhotosPickerItem?
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(isPresented: $showingCamera) {
+                KitCameraView { image in
+                    showingCamera = false
+                    if let image { Task { await viewModel.upload(image) } }
+                }
+                .ignoresSafeArea()
+            }
+            .photosPicker(isPresented: $showingLibrary, selection: $libraryItem, matching: .images)
+            .onChange(of: libraryItem) { _, item in
+                guard let item else { return }
+                libraryItem = nil
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                        await viewModel.upload(image)
+                    }
+                }
+            }
+    }
+}
+
+/// "Add packing photo", as easy to reach as "Raise courier consignment" and
+/// just under it on the job page. The photos show in the section further down.
+struct PackingPhotoQuickAction: View {
+    @EnvironmentObject private var viewModel: PackingPhotosViewModel
+    @State private var choosing = false
+    @State private var showingCamera = false
+    @State private var showingLibrary = false
+    /// A failed read stays quiet until somebody tries to add one.
+    @State private var tried = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PaperSpace.xs) {
+            Button {
+                tried = true
+                if cameraAvailable { choosing = true } else { showingLibrary = true }
+            } label: {
+                if viewModel.isUploading {
+                    ProgressView().tint(PaperColor.secondary)
+                } else {
+                    Label { Text("Add packing photo") } icon: { PaperIcon(.camera, size: 18) }
+                }
+            }
+            .buttonStyle(.paperPill(.outline, .large, fullWidth: true))
+            .disabled(viewModel.isUploading)
+
+            if !viewModel.photos.isEmpty {
+                Text("\(Format.count(viewModel.photos.count, "packing photo")) on the job")
+                    .paperType(.footnote, numeric: true)
+                    .foregroundStyle(PaperColor.secondary)
+            }
+            // With photos showing, the section below says it instead.
+            if tried, viewModel.photos.isEmpty, let problem = viewModel.problem {
+                Notice(text: problem, tone: .soon).padding(.top, PaperSpace.xs)
+            }
+        }
+        .confirmationDialog("Add a packing photo", isPresented: $choosing, titleVisibility: .hidden) {
+            Button("Take a photo") { showingCamera = true }
+            Button("Choose from library") { showingLibrary = true }
+            Button("Cancel", role: .cancel) {}
+        }
+        .modifier(PackingPhotoPickers(showingCamera: $showingCamera, showingLibrary: $showingLibrary))
+    }
+}
+
+/// The photos, a grid, and (unless the screen adds them elsewhere) Take a
+/// photo / Choose from library.
+struct PackingPhotosPanel: View {
+    @EnvironmentObject private var viewModel: PackingPhotosViewModel
+    /// Above the grid, e.g. "Packed. Take a photo of the boxes before they go."
+    var prompt: String? = nil
+    /// On the job screen, say nothing until there are photos or one is wanted.
+    var quietWhenEmpty: Bool = false
+    /// Added from a button elsewhere on the screen: show only the photos.
+    var addsElsewhere: Bool = false
+
+    @State private var showingCamera = false
+    @State private var showingLibrary = false
+    @State private var viewing: PackingPhoto?
+    @State private var deleting: PackingPhoto?
+    @State private var expanded = false
+
+    var body: some View {
+        if addsElsewhere && viewModel.photos.isEmpty {
+            EmptyView()
+        } else {
+            panel
+        }
+    }
+
+    private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
             PaperSectionHeader("Packing photos") {
                 if !viewModel.photos.isEmpty {
@@ -769,7 +884,9 @@ struct PackingPhotosSection: View {
                 }
                 .padding(.top, PaperSpace.m)
             }
-            if !quietWhenEmpty || !viewModel.photos.isEmpty || expanded {
+            if addsElsewhere {
+                EmptyView()
+            } else if !quietWhenEmpty || !viewModel.photos.isEmpty || expanded {
                 buttons.padding(.top, PaperSpace.m)
             } else if viewModel.hasLoaded {
                 Button("Add a photo of the packed consignment") { expanded = true }
@@ -777,24 +894,7 @@ struct PackingPhotosSection: View {
                     .frame(minHeight: 44)
             }
         }
-        .task { await viewModel.load() }
-        .fullScreenCover(isPresented: $showingCamera) {
-            KitCameraView { image in
-                showingCamera = false
-                if let image { Task { await viewModel.upload(image) } }
-            }
-            .ignoresSafeArea()
-        }
-        .photosPicker(isPresented: $showingLibrary, selection: $libraryItem, matching: .images)
-        .onChange(of: libraryItem) { _, item in
-            guard let item else { return }
-            libraryItem = nil
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
-                    await viewModel.upload(image)
-                }
-            }
-        }
+        .modifier(PackingPhotoPickers(showingCamera: $showingCamera, showingLibrary: $showingLibrary))
         .sheet(item: $viewing) { photo in
             SheetScreen("Packing photo") {
                 VStack(alignment: .leading, spacing: PaperSpace.m) {

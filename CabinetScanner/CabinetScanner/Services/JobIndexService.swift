@@ -253,8 +253,24 @@ final class JobIndexService {
             print("[JobIndexService] Decode failed for \(url.path): \(error)")
             print("[JobIndexService] Body: \(preview)")
             #endif
-            throw JobIndexError.decoding(error.localizedDescription)
+            throw JobIndexError.decoding(Self.describeDecoding(error))
         }
+    }
+
+    /// "The data couldn't be read because it is missing. (weeks › 2 › days › 1 › colours)":
+    /// which field, so a reply the app can't read says where.
+    static func describeDecoding(_ error: Error) -> String {
+        let context: DecodingError.Context?
+        var missingKey: String?
+        switch error as? DecodingError {
+        case .keyNotFound(let key, let c)?: context = c; missingKey = key.stringValue
+        case .valueNotFound(_, let c)?, .typeMismatch(_, let c)?, .dataCorrupted(let c)?: context = c
+        default: context = nil
+        }
+        guard let context else { return error.localizedDescription }
+        let path = (context.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue } + [missingKey].compactMap { $0 })
+            .joined(separator: " › ")
+        return path.isEmpty ? error.localizedDescription : "\(error.localizedDescription) (\(path))"
     }
 
     /// One place that turns URLSession's error vocabulary into ours.
@@ -609,7 +625,7 @@ final class JobIndexService {
         do {
             return try decoder.decode(KitPhotoUploaded.self, from: data).photo
         } catch {
-            throw JobIndexError.decoding(error.localizedDescription)
+            throw JobIndexError.decoding(Self.describeDecoding(error))
         }
     }
 
@@ -689,7 +705,7 @@ final class JobIndexService {
         do {
             return try decoder.decode(PackingPhotoUploaded.self, from: data).photo
         } catch {
-            throw JobIndexError.decoding(error.localizedDescription)
+            throw JobIndexError.decoding(Self.describeDecoding(error))
         }
     }
 
@@ -865,7 +881,7 @@ final class JobIndexService {
         do {
             return try decoder.decode(DeviceCheckResult.self, from: data)
         } catch {
-            throw JobIndexError.decoding(error.localizedDescription)
+            throw JobIndexError.decoding(Self.describeDecoding(error))
         }
     }
 }

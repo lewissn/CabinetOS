@@ -94,6 +94,7 @@ struct JobDetailView: View {
         let everythingDone = detail.focusStep?.isEverythingDone ?? detail.steps.allSatisfy(\.isComplete)
 
         return JobConsignmentScope(jobId: jobId) {
+        PackingPhotosScope(target: .job(jobId, consignment: nil)) {
         VStack(alignment: .leading, spacing: 0) {
             header(detail, focus: focus, focusIndex: focusIndex, everythingDone: everythingDone)
 
@@ -117,6 +118,7 @@ struct JobDetailView: View {
 
             // Easy to find: under the step button, not halfway down the page.
             CourierQuickAction().section(top: PaperSpace.l)
+            PackingPhotoQuickAction().section(top: PaperSpace.s)
 
             // Above the rest of the page rather than in its collapsed row:
             // it changes how far everything below can be trusted.
@@ -141,7 +143,9 @@ struct JobDetailView: View {
             JobConsignmentSection()
 
             // Photos of the packed consignment, from any courier's packing.
-            PackingPhotosSection(target: .job(jobId, consignment: nil), quietWhenEmpty: true).section()
+            // Added from the button under the courier one; nothing here until
+            // there are some.
+            PackingPhotosPanel(quietWhenEmpty: true, addsElsewhere: true).section()
 
             moreSections(detail).section()
 
@@ -150,6 +154,7 @@ struct JobDetailView: View {
                     .buttonStyle(.paperPill(.outline, .regular))
                     .section(top: PaperSpace.xl)
             }
+        }
         }
         }
         .id(jobId)

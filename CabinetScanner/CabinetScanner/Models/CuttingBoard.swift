@@ -17,13 +17,32 @@ struct CuttingBoard: Decodable {
     let weeks: [Week]
     /// Waiting at Scheduled, no cutting day.
     let needsDay: [BoardCard]
-    /// The cutting day has passed and production hasn't started.
+    /// The cutting day has passed and production hasn't started. The server
+    /// stopped sending it on 24 Nov 2026: those jobs are taken as cut and
+    /// show under In production, so this is empty from a current server.
     let missed: [BoardCard]
     /// Booked beyond the weeks shown.
     let later: [BoardCard]
     let inProduction: [BoardCard]
     /// Ready to pack, until despatched or collected.
     let completed: [BoardCard]
+
+    private enum CodingKeys: String, CodingKey {
+        case today, weeks, needsDay, missed, later, inProduction, completed
+    }
+
+    /// A list the server leaves out reads as empty, so one list changing on
+    /// the website doesn't take the whole board down with it.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        today = try c.decode(String.self, forKey: .today)
+        weeks = try c.decode([Week].self, forKey: .weeks)
+        needsDay = try c.decodeIfPresent([BoardCard].self, forKey: .needsDay) ?? []
+        missed = try c.decodeIfPresent([BoardCard].self, forKey: .missed) ?? []
+        later = try c.decodeIfPresent([BoardCard].self, forKey: .later) ?? []
+        inProduction = try c.decodeIfPresent([BoardCard].self, forKey: .inProduction) ?? []
+        completed = try c.decodeIfPresent([BoardCard].self, forKey: .completed) ?? []
+    }
 
     struct Week: Decodable, Identifiable {
         /// The Monday.
